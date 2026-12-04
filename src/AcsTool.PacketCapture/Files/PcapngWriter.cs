@@ -49,9 +49,16 @@ public sealed class PcapngWriter : IDisposable
         catch
         {
             // n3: the caller never gets a writer to dispose, so close the stream here unless it asked to keep it.
+            // r1-n7: a failing Dispose must not hide the original error (same as PcapWriter.DisposeStreamOnFailedOpen).
             if (!leaveOpen)
             {
-                stream.Dispose();
+                try
+                {
+                    stream.Dispose();
+                }
+                catch (IOException)
+                {
+                }
             }
             throw;
         }

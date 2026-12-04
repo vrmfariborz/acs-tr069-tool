@@ -62,7 +62,9 @@ public sealed record CaptureFileFrame(
 /// <item><see cref="MaxCommentsPerBlock"/> 64 <c>opt_comment</c>s and <see cref="MaxCommentBytesPerBlock"/> 65,536 UTF-8 bytes of
 /// comment text are kept per block; further comments (or one that would go over the byte cap) are ignored, not corrupt.</item>
 /// </list>
-/// Every value must be positive (<see cref="MaxBlockBytes"/> at least 28, the smallest Section Header Block); the two comment caps may be 0.
+/// Every value must be positive (<see cref="MaxBlockBytes"/> between 28, the smallest Section Header Block, and
+/// <see cref="MaxBlockBytesLimit"/> = 256 MiB, so a caller cannot switch off the length cap with <see cref="int.MaxValue"/>);
+/// the two comment caps may be 0.
 /// </summary>
 public sealed record CaptureReadLimits(
     int MaxFrames = 200_000,
@@ -77,13 +79,16 @@ public sealed record CaptureReadLimits(
     /// <summary>Smallest legal <see cref="MaxBlockBytes"/>: a Section Header Block without options.</summary>
     public const int MinBlockBytes = 28;
 
+    /// <summary>Largest legal <see cref="MaxBlockBytes"/> (256 MiB): above it the pre-allocation check stops rejecting absurd lengths.</summary>
+    public const int MaxBlockBytesLimit = 256 * 1024 * 1024;
+
     public static CaptureReadLimits Default { get; } = new();
 
     public int MaxFrames { get; init => field = Positive(value, nameof(MaxFrames)); } = Positive(MaxFrames, nameof(MaxFrames));
 
     public long MaxBytes { get; init => field = Positive(value, nameof(MaxBytes)); } = Positive(MaxBytes, nameof(MaxBytes));
 
-    public int MaxBlockBytes { get; init => field = AtLeast(value, MinBlockBytes, nameof(MaxBlockBytes)); } = AtLeast(MaxBlockBytes, MinBlockBytes, nameof(MaxBlockBytes));
+    public int MaxBlockBytes { get; init => field = InRange(value, MinBlockBytes, MaxBlockBytesLimit, nameof(MaxBlockBytes)); } = InRange(MaxBlockBytes, MinBlockBytes, MaxBlockBytesLimit, nameof(MaxBlockBytes));
 
     public int MaxSections { get; init => field = Positive(value, nameof(MaxSections)); } = Positive(MaxSections, nameof(MaxSections));
 
@@ -105,6 +110,13 @@ public sealed record CaptureReadLimits(
     private static int AtLeast(int value, int minimum, string name)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(value, minimum, name);
+        return value;
+    }
+
+    private static int InRange(int value, int minimum, int maximum, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(value, minimum, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value, maximum, name);
         return value;
     }
 }

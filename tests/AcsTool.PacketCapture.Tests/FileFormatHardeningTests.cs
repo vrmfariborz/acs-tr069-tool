@@ -218,6 +218,18 @@ public partial class FileFormatTests
         Assert.Equal(0, new CaptureReadLimits(MaxCommentsPerBlock: 0).MaxCommentsPerBlock); // 0 = drop comments
     }
 
+    // ------------------------------------------------------------------ PT1.2 re-review r1-n2: MaxBlockBytes has an upper bound
+
+    [Fact]
+    public void CaptureReadLimits_MaxBlockBytes_HasUpperBound()
+    {
+        Assert.Equal(256 * 1024 * 1024, CaptureReadLimits.MaxBlockBytesLimit);
+        Assert.Equal(CaptureReadLimits.MaxBlockBytesLimit, new CaptureReadLimits(MaxBlockBytes: CaptureReadLimits.MaxBlockBytesLimit).MaxBlockBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureReadLimits(MaxBlockBytes: CaptureReadLimits.MaxBlockBytesLimit + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureReadLimits(MaxBlockBytes: int.MaxValue));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CaptureReadLimits.Default with { MaxBlockBytes = int.MaxValue });
+    }
+
     // ------------------------------------------------------------------ m1: writers reject oversized frames
 
     [Fact]
@@ -493,6 +505,38 @@ public partial class FileFormatTests
         using var c = new FailingStream(failRead: false, failWrite: true);
         Assert.Throws<IOException>(() => new PcapngWriter(c, leaveOpen: true));
         Assert.False(c.Disposed);
+    }
+
+    // ------------------------------------------------------------------ PT1.2 re-review r1-n7: PcapngWriter constructor guards Dispose
+
+    private sealed class WriteAndDisposeFailingStream : MemoryStream
+    {
+        public bool DisposeAttempted { get; private set; }
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("write failed");
+
+        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("write failed");
+
+        protected override void Dispose(bool disposing)
+        {
+            DisposeAttempted = true;
+            base.Dispose(disposing);
+            throw new IOException("dispose failed");
+        }
+    }
+
+    [Fact]
+    public void Writers_HeaderWriteFailure_KeepsOriginalError_WhenDisposeThrows()
+    {
+        var a = new WriteAndDisposeFailingStream();
+        var ex = Assert.Throws<IOException>(() => new PcapngWriter(a));
+        Assert.Equal("write failed", ex.Message);
+        Assert.True(a.DisposeAttempted);
+
+        var b = new WriteAndDisposeFailingStream();
+        ex = Assert.Throws<IOException>(() => new PcapWriter(b, LinkTypes.Ethernet));
+        Assert.Equal("write failed", ex.Message);
+        Assert.True(b.DisposeAttempted);
     }
 
     // ------------------------------------------------------------------ Wireshark-made fixtures (editcap/mergecap 4.4.18)

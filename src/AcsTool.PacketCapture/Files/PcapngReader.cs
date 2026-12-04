@@ -393,8 +393,8 @@ public sealed class PcapngReader : ICaptureFileReader
     /// <summary>
     /// Collects the <c>opt_comment</c> values of one block. A comment is kept only if the block has fewer than
     /// <see cref="CaptureReadLimits.MaxCommentsPerBlock"/> kept comments and adding its UTF-8 bytes stays within
-    /// <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>; otherwise it is ignored (not an error) and later, smaller comments
-    /// can still be kept. Nothing is allocated for ignored comments, so a block of millions of comments costs only the option walk.
+    /// <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>; otherwise it is ignored (not an error). A later, smaller comment can still be
+    /// kept when only the byte cap was hit, but once the count cap is reached every later comment is dropped. Nothing is allocated for ignored comments, so a block of millions of comments costs only the option walk.
     /// </summary>
     private sealed class CommentCollector(CaptureReadLimits limits)
     {
