@@ -25,4 +25,10 @@ internal static class PcapngBlocks
 
     /// <summary>Block type + total length, then the trailing total length.</summary>
     public const int BlockOverhead = 12;
+
+    /// <summary>
+    /// Largest packet Wireshark accepts (its <c>WTAP_MAX_PACKET_SIZE_STANDARD</c>, 256 KiB). The writers reject larger frames, and it
+    /// is their default snap length.
+    /// </summary>
+    public const int MaxPacketBytes = 262_144;
 }

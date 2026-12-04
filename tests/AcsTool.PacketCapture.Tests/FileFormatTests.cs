@@ -9,8 +9,10 @@ namespace AcsTool.PacketCapture.Tests;
 /// <summary>
 /// PT1.2: managed PCAP/PCAPNG reader and writer. Fixtures under <c>tests/fixtures/pcap/</c> come from
 /// <c>make_fixtures.py</c> (independent struct-packed bytes, plus scapy-made files); the expected values here mirror that script.
+/// The <c>ws-*</c> files were made by ReviewerBot with Wireshark 4.4.18 editcap/mergecap from those fixtures (see
+/// <c>FileFormatHardeningTests.cs</c> and IMPLEMENTATION_NOTES "Wireshark-made fixtures").
 /// </summary>
-public class FileFormatTests
+public partial class FileFormatTests
 {
     private static readonly long Epoch = DateTime.UnixEpoch.Ticks;
     private const long Sec = TimeSpan.TicksPerSecond;
@@ -848,9 +850,17 @@ public class FileFormatTests
             }
             var psi = new ProcessStartInfo(capinfos!, ["-c", path]) { RedirectStandardOutput = true, RedirectStandardError = true };
             using var p = Process.Start(psi)!;
-            var output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(10_000);
-            Assert.Equal(0, p.ExitCode);
+            // Read both pipes asynchronously so a chatty stderr cannot fill its pipe and stall capinfos (n6).
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(10_000))
+            {
+                p.Kill(entireProcessTree: true);
+                Assert.Fail("capinfos did not exit within 10 s.");
+            }
+            p.WaitForExit(); // flush the async readers
+            var output = stdout.GetAwaiter().GetResult();
+            Assert.True(p.ExitCode == 0, $"capinfos exit code {p.ExitCode}: {stderr.GetAwaiter().GetResult()}");
             Assert.Matches(@"Number of packets:\s+3", output);
         }
         finally

@@ -1,3 +1,4 @@
+using System.Numerics;
 using AcsTool.PacketCapture.Backend;
 
 namespace AcsTool.PacketCapture.Files;
@@ -36,7 +37,8 @@ public sealed record CaptureFileInterface(
 /// <summary>
 /// One frame read from a file. <see cref="TimestampTicksUtc"/> uses the <see cref="DateTime.Ticks"/> epoch (like
 /// <see cref="RawFrame"/>); it is the Unix epoch when <see cref="HasTimestamp"/> is false (PCAPNG Simple Packet Block).
-/// <see cref="Comment"/> is the <c>opt_comment</c> value(s), joined with <c>\n</c> when a block has several.
+/// <see cref="Comment"/> is the <c>opt_comment</c> value(s), joined with <c>\n</c> when a block has several (at most
+/// <see cref="CaptureReadLimits.MaxCommentsPerBlock"/> / <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>).
 /// </summary>
 public sealed record CaptureFileFrame(
     int InterfaceId,
@@ -47,12 +49,64 @@ public sealed record CaptureFileFrame(
     bool HasTimestamp = true);
 
 /// <summary>
-/// Read limits. Defaults follow D8 (<c>PacketCaptureSettings.MaxFrames</c> / <c>FrameBudgetBytes</c>); <see cref="MaxBlockBytes"/>
-/// rejects absurd block or record lengths before allocating (corrupt input).
+/// Read limits (design §7 D8 and §9; hostile-file caps from the PT1.2 review). Defaults:
+/// <list type="bullet">
+/// <item><see cref="MaxFrames"/> 200,000 and <see cref="MaxBytes"/> 128 MiB follow D8 (<c>PacketCaptureSettings.MaxFrames</c> /
+/// <c>FrameBudgetBytes</c>). <see cref="CaptureFileReader.ReadAll(Stream, CaptureReadLimits?, bool)"/> charges each frame its data
+/// bytes plus 2 bytes per comment character (the in-memory UTF-16 size) and stops before the frame that would exceed either.</item>
+/// <item><see cref="MaxBlockBytes"/> 16 MiB rejects absurd PCAPNG block or PCAP record lengths before allocating (corrupt input).</item>
+/// <item><see cref="MaxSections"/> 1,024 Section Header Blocks and <see cref="MaxInterfaces"/> 65,536 Interface Description Blocks
+/// per file (file-wide, across sections); one more is corrupt.</item>
+/// <item><see cref="MaxMetadataBytes"/> 16 MiB for everything kept about sections and interfaces: 64 bytes per record plus 2 bytes
+/// per character of their strings (names, descriptions, filters, OS, application, hardware, comments); going over is corrupt.</item>
+/// <item><see cref="MaxCommentsPerBlock"/> 64 <c>opt_comment</c>s and <see cref="MaxCommentBytesPerBlock"/> 65,536 UTF-8 bytes of
+/// comment text are kept per block; further comments (or one that would go over the byte cap) are ignored, not corrupt.</item>
+/// </list>
+/// Every value must be positive (<see cref="MaxBlockBytes"/> at least 28, the smallest Section Header Block); the two comment caps may be 0.
 /// </summary>
-public sealed record CaptureReadLimits(int MaxFrames = 200_000, long MaxBytes = 134_217_728, int MaxBlockBytes = 16 * 1024 * 1024)
+public sealed record CaptureReadLimits(
+    int MaxFrames = 200_000,
+    long MaxBytes = 134_217_728,
+    int MaxBlockBytes = 16 * 1024 * 1024,
+    int MaxSections = 1_024,
+    int MaxInterfaces = 65_536,
+    long MaxMetadataBytes = 16 * 1024 * 1024,
+    int MaxCommentsPerBlock = 64,
+    int MaxCommentBytesPerBlock = 65_536)
 {
+    /// <summary>Smallest legal <see cref="MaxBlockBytes"/>: a Section Header Block without options.</summary>
+    public const int MinBlockBytes = 28;
+
     public static CaptureReadLimits Default { get; } = new();
+
+    public int MaxFrames { get; init => field = Positive(value, nameof(MaxFrames)); } = Positive(MaxFrames, nameof(MaxFrames));
+
+    public long MaxBytes { get; init => field = Positive(value, nameof(MaxBytes)); } = Positive(MaxBytes, nameof(MaxBytes));
+
+    public int MaxBlockBytes { get; init => field = AtLeast(value, MinBlockBytes, nameof(MaxBlockBytes)); } = AtLeast(MaxBlockBytes, MinBlockBytes, nameof(MaxBlockBytes));
+
+    public int MaxSections { get; init => field = Positive(value, nameof(MaxSections)); } = Positive(MaxSections, nameof(MaxSections));
+
+    public int MaxInterfaces { get; init => field = Positive(value, nameof(MaxInterfaces)); } = Positive(MaxInterfaces, nameof(MaxInterfaces));
+
+    public long MaxMetadataBytes { get; init => field = Positive(value, nameof(MaxMetadataBytes)); } = Positive(MaxMetadataBytes, nameof(MaxMetadataBytes));
+
+    public int MaxCommentsPerBlock { get; init => field = AtLeast(value, 0, nameof(MaxCommentsPerBlock)); } = AtLeast(MaxCommentsPerBlock, 0, nameof(MaxCommentsPerBlock));
+
+    public int MaxCommentBytesPerBlock { get; init => field = AtLeast(value, 0, nameof(MaxCommentBytesPerBlock)); } = AtLeast(MaxCommentBytesPerBlock, 0, nameof(MaxCommentBytesPerBlock));
+
+    private static T Positive<T>(T value, string name)
+        where T : struct, INumber<T>
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value, name);
+        return value;
+    }
+
+    private static int AtLeast(int value, int minimum, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(value, minimum, name);
+        return value;
+    }
 }
 
 /// <summary>

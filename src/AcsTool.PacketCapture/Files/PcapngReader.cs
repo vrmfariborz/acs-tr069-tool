@@ -57,7 +57,28 @@ public sealed class PcapngReader : ICaptureFileReader
 
     public long Position => _src.Position;
 
+    private CaptureFileException? _error;
+
+    /// <inheritdoc/>
     public bool TryReadNext([NotNullWhen(true)] out CaptureFileFrame? frame)
+    {
+        if (_error is not null)
+        {
+            frame = null;
+            throw _error;
+        }
+        try
+        {
+            return ReadNextCore(out frame);
+        }
+        catch (CaptureFileException ex)
+        {
+            _error = ex;
+            throw;
+        }
+    }
+
+    private bool ReadNextCore([NotNullWhen(true)] out CaptureFileFrame? frame)
     {
         frame = null;
         Span<byte> h = stackalloc byte[8];
@@ -151,13 +172,18 @@ public sealed class PcapngReader : ICaptureFileReader
             throw new CaptureFileException($"Unsupported PCAPNG version {major}.{minor}", start);
         }
 
-        string? hardware = null, os = null, userAppl = null, comment = null;
+        if (_sections.Count >= _limits.MaxSections)
+        {
+            throw new CaptureFileException($"Corrupt PCAPNG file: more than {_limits.MaxSections} sections", start);
+        }
+        string? hardware = null, os = null, userAppl = null;
+        var comments = new CommentCollector(_limits);
         var options = new OptionReader(rest.AsSpan(12, rest.Length - 16), _bigEndian, start);
         while (options.MoveNext(out var code, out var value))
         {
             switch (code)
             {
-                case PcapngBlocks.OptComment: comment = Append(comment, Utf8(value)); break;
+                case PcapngBlocks.OptComment: comments.Add(value); break;
                 case PcapngBlocks.ShbHardware: hardware = Utf8(value); break;
                 case PcapngBlocks.ShbOs: os = Utf8(value); break;
                 case PcapngBlocks.ShbUserAppl: userAppl = Utf8(value); break;
@@ -165,7 +191,9 @@ public sealed class PcapngReader : ICaptureFileReader
             }
         }
 
-        _sections.Add(new CaptureFileSection(_sections.Count, _bigEndian, major, minor, userAppl, os, hardware, comment));
+        var section = new CaptureFileSection(_sections.Count, _bigEndian, major, minor, userAppl, os, hardware, comments.Build());
+        ChargeMetadata(MetadataCost(section.UserApplication, section.Os, section.Hardware, section.Comment), start);
+        _sections.Add(section);
         _sectionInterfaces.Clear();
     }
 
@@ -201,8 +229,13 @@ public sealed class PcapngReader : ICaptureFileReader
             throw new CaptureFileException($"Unsupported if_tsresol 0x{resolution:X2} in PCAPNG interface block", start);
         }
 
+        if (_interfaces.Count >= _limits.MaxInterfaces)
+        {
+            throw new CaptureFileException($"Corrupt PCAPNG file: more than {_limits.MaxInterfaces} interfaces", start);
+        }
         var iface = new CaptureFileInterface(_interfaces.Count, _sections.Count - 1, _sectionInterfaces.Count, linkType, snapLength,
             resolution, offset, name, description, filter);
+        ChargeMetadata(MetadataCost(iface.Name, iface.Description, iface.Filter), start);
         _interfaces.Add(iface);
         _sectionInterfaces.Add(iface);
     }
@@ -302,18 +335,50 @@ public sealed class PcapngReader : ICaptureFileReader
         return rest[..(int)captured].ToArray();
     }
 
+    /// <summary>
+    /// Packet comments, collected in a list and joined once (linear, not the quadratic string concatenation of ee173e4), keeping at
+    /// most <see cref="CaptureReadLimits.MaxCommentsPerBlock"/> comments and <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>
+    /// UTF-8 bytes per block.
+    /// </summary>
     private string? Comments(ReadOnlySpan<byte> options, long start)
     {
-        string? comment = null;
+        var comments = new CommentCollector(_limits);
         var reader = new OptionReader(options, _bigEndian, start);
         while (reader.MoveNext(out var code, out var value))
         {
             if (code == PcapngBlocks.OptComment)
             {
-                comment = Append(comment, Utf8(value));
+                comments.Add(value);
             }
         }
-        return comment;
+        return comments.Build();
+    }
+
+    // ------------------------------------------------------------------ hostile-file caps (PT1.2 review M2)
+
+    private long _metadataBytes;
+
+    /// <summary>Per section/interface record overhead charged to <see cref="CaptureReadLimits.MaxMetadataBytes"/>.</summary>
+    private const int MetadataRecordBytes = 64;
+
+    private static long MetadataCost(params ReadOnlySpan<string?> strings)
+    {
+        var cost = (long)MetadataRecordBytes;
+        foreach (var s in strings)
+        {
+            cost += 2L * (s?.Length ?? 0); // UTF-16 in memory
+        }
+        return cost;
+    }
+
+    private void ChargeMetadata(long cost, long start)
+    {
+        if (_metadataBytes + cost > _limits.MaxMetadataBytes)
+        {
+            throw new CaptureFileException(
+                $"Corrupt PCAPNG file: section/interface metadata exceeds {_limits.MaxMetadataBytes} bytes", start);
+        }
+        _metadataBytes += cost;
     }
 
     private static long Ticks(ulong units, CaptureFileInterface iface) =>
@@ -325,7 +390,29 @@ public sealed class PcapngReader : ICaptureFileReader
 
     private static string Utf8(ReadOnlySpan<byte> value) => Encoding.UTF8.GetString(value).TrimEnd('\0');
 
-    private static string Append(string? existing, string value) => existing is null ? value : existing + "\n" + value;
+    /// <summary>
+    /// Collects the <c>opt_comment</c> values of one block. A comment is kept only if the block has fewer than
+    /// <see cref="CaptureReadLimits.MaxCommentsPerBlock"/> kept comments and adding its UTF-8 bytes stays within
+    /// <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>; otherwise it is ignored (not an error) and later, smaller comments
+    /// can still be kept. Nothing is allocated for ignored comments, so a block of millions of comments costs only the option walk.
+    /// </summary>
+    private sealed class CommentCollector(CaptureReadLimits limits)
+    {
+        private List<string>? _parts;
+        private long _bytes;
+
+        public void Add(ReadOnlySpan<byte> value)
+        {
+            if ((_parts?.Count ?? 0) >= limits.MaxCommentsPerBlock || _bytes + value.Length > limits.MaxCommentBytesPerBlock)
+            {
+                return;
+            }
+            (_parts ??= []).Add(Utf8(value));
+            _bytes += value.Length;
+        }
+
+        public string? Build() => _parts is null ? null : string.Join('\n', _parts);
+    }
 
     private ushort ReadU16(ReadOnlySpan<byte> s) => _bigEndian ? BinaryPrimitives.ReadUInt16BigEndian(s) : BinaryPrimitives.ReadUInt16LittleEndian(s);
 

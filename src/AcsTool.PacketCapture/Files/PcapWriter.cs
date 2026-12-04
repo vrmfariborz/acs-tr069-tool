@@ -21,18 +21,33 @@ public sealed class PcapWriter : IDisposable
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
     private readonly PcapTimestampPrecision _precision;
+    private readonly int _snapLength;
     private bool _disposed;
 
-    public PcapWriter(Stream stream, int linkType, int snapLength = 262_144,
+    /// <summary>
+    /// Creates a writer and writes the 24-byte file header. <paramref name="snapLength"/> 0 means unlimited. The default 262,144 is
+    /// Wireshark's maximum packet size; D8's live snap length is 65,535, so pass the capture's snap length when exporting captured
+    /// frames. If writing the header fails, <paramref name="stream"/> is disposed unless <paramref name="leaveOpen"/>.
+    /// </summary>
+    public PcapWriter(Stream stream, int linkType, int snapLength = PcapngBlocks.MaxPacketBytes,
         PcapTimestampPrecision precision = PcapTimestampPrecision.Nanosecond, bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        ArgumentOutOfRangeException.ThrowIfNegative(linkType);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(linkType, ushort.MaxValue);
-        ArgumentOutOfRangeException.ThrowIfNegative(snapLength);
         _stream = stream;
         _leaveOpen = leaveOpen;
+        try
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(linkType);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(linkType, ushort.MaxValue);
+            ArgumentOutOfRangeException.ThrowIfNegative(snapLength);
+        }
+        catch
+        {
+            DisposeStreamOnFailedOpen();
+            throw;
+        }
         _precision = precision;
+        _snapLength = snapLength;
         LinkType = linkType;
 
         Span<byte> h = stackalloc byte[24];
@@ -43,7 +58,31 @@ public sealed class PcapWriter : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(h[12..], 0); // sigfigs
         BinaryPrimitives.WriteUInt32LittleEndian(h[16..], (uint)snapLength);
         BinaryPrimitives.WriteUInt32LittleEndian(h[20..], (uint)linkType);
-        _stream.Write(h);
+        try
+        {
+            _stream.Write(h);
+        }
+        catch
+        {
+            DisposeStreamOnFailedOpen();
+            throw;
+        }
+    }
+
+    private void DisposeStreamOnFailedOpen()
+    {
+        if (_leaveOpen)
+        {
+            return;
+        }
+        try
+        {
+            _stream.Dispose();
+        }
+        catch (IOException)
+        {
+            // keep the original failure
+        }
     }
 
     public int LinkType { get; }
@@ -57,6 +96,7 @@ public sealed class PcapWriter : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfLessThan(originalLength, data.Length);
+        CheckFrameSize(data.Length, _snapLength);
         var units = CaptureTimestamps.ToUnitsSinceEpoch(timestampTicksUtc, nameof(timestampTicksUtc));
         var seconds = units / TimeSpan.TicksPerSecond;
         if (seconds > uint.MaxValue)
@@ -99,6 +139,23 @@ public sealed class PcapWriter : IDisposable
         else
         {
             _stream.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Writers reject frames above the snap length (when non-zero) or above <see cref="PcapngBlocks.MaxPacketBytes"/> (262,144):
+    /// Wireshark calls such files corrupt and <see cref="CaptureFileReader"/> rejects them (PT1.2 review m1).
+    /// </summary>
+    internal static void CheckFrameSize(int length, int snapLength)
+    {
+        if (length > PcapngBlocks.MaxPacketBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length), length,
+                $"Frame is larger than {PcapngBlocks.MaxPacketBytes} bytes, the largest packet Wireshark accepts.");
+        }
+        if (snapLength > 0 && length > snapLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length), length, $"Frame is larger than the snap length {snapLength}.");
         }
     }
 }

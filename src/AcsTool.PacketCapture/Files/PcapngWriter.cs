@@ -17,7 +17,7 @@ public sealed record PcapngWriterOptions(string? UserApplication = null, string?
 /// One interface (IDB) for <see cref="PcapngWriter"/>: LINKTYPE value (see <see cref="LinkTypes"/>), snap length (0 = unlimited),
 /// <c>if_name</c> (device name), <c>if_description</c> (friendly name) and <c>if_filter</c> (BPF string). Design §12.1.
 /// </summary>
-public sealed record PcapngInterface(int LinkType, int SnapLength = 262_144, string? Name = null, string? Description = null, string? Filter = null);
+public sealed record PcapngInterface(int LinkType, int SnapLength = PcapngBlocks.MaxPacketBytes, string? Name = null, string? Description = null, string? Filter = null);
 
 /// <summary>
 /// Managed PCAPNG writer (design §12.1, D6): one Section Header Block (<c>shb_userappl</c>, <c>shb_os</c>), one Interface Description
@@ -39,10 +39,22 @@ public sealed class PcapngWriter : IDisposable
         _stream = stream;
         _leaveOpen = leaveOpen;
         options ??= new PcapngWriterOptions();
-        WriteSectionHeader(
-            options.UserApplication ?? DefaultUserApplication,
-            options.Os ?? RuntimeInformation.OSDescription,
-            options.Hardware);
+        try
+        {
+            WriteSectionHeader(
+                options.UserApplication ?? DefaultUserApplication,
+                options.Os ?? RuntimeInformation.OSDescription,
+                options.Hardware);
+        }
+        catch
+        {
+            // n3: the caller never gets a writer to dispose, so close the stream here unless it asked to keep it.
+            if (!leaveOpen)
+            {
+                stream.Dispose();
+            }
+            throw;
+        }
     }
 
     /// <summary><c>AcsTool &lt;version&gt;</c> from the assembly's informational version, without the source-revision suffix.</summary>
@@ -97,6 +109,7 @@ public sealed class PcapngWriter : IDisposable
             throw new ArgumentOutOfRangeException(nameof(interfaceId), interfaceId, "Unknown interface id; call AddInterface first.");
         }
         ArgumentOutOfRangeException.ThrowIfLessThan(originalLength, data.Length);
+        PcapWriter.CheckFrameSize(data.Length, _interfaces[interfaceId].SnapLength);
         var units = CaptureTimestamps.ToUnitsSinceEpoch(timestampTicksUtc, nameof(timestampTicksUtc));
         var commentBytes = OptionalUtf8(comment, nameof(comment));
 
@@ -241,6 +254,7 @@ public sealed class PcapngWriter : IDisposable
 
         public void WriteTo(Stream stream) => stream.Write(_array, 0, _length);
 
-        public void Dispose() => ArrayPool<byte>.Shared.Return(_array);
+        // n2: clear, so packet bytes (e.g. cleartext CWMP auth headers) do not stay in the shared pool.
+        public void Dispose() => ArrayPool<byte>.Shared.Return(_array, clearArray: true);
     }
 }

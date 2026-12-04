@@ -82,7 +82,28 @@ public sealed class PcapReader : ICaptureFileReader
 
     public long Position => _src.Position;
 
+    private CaptureFileException? _error;
+
+    /// <inheritdoc/>
     public bool TryReadNext([NotNullWhen(true)] out CaptureFileFrame? frame)
+    {
+        if (_error is not null)
+        {
+            frame = null;
+            throw _error;
+        }
+        try
+        {
+            return ReadNextCore(out frame);
+        }
+        catch (CaptureFileException ex)
+        {
+            _error = ex;
+            throw;
+        }
+    }
+
+    private bool ReadNextCore([NotNullWhen(true)] out CaptureFileFrame? frame)
     {
         frame = null;
         var start = _src.Position;

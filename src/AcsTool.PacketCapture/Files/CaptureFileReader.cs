@@ -28,6 +28,7 @@ public static class CaptureFileReader
     {
         ArgumentNullException.ThrowIfNull(stream);
         var head = new byte[4];
+        var handedOff = false;
         try
         {
             var n = 0;
@@ -44,11 +45,16 @@ public static class CaptureFileReader
                 ?? throw new CaptureFileException("Not a PCAP or PCAPNG file", 0);
             // The readers own the stream from here (and dispose it on a header failure unless leaveOpen).
             var source = new ByteSource(stream, leaveOpen, head);
+            handedOff = true;
             return format == CaptureFileFormat.Pcapng ? new PcapngReader(source, limits) : new PcapReader(source, limits);
         }
-        catch (CaptureFileException) when (!leaveOpen)
+        catch
         {
-            stream.Dispose();
+            // n3: any failure before the reader takes the stream (e.g. IOException from stream.Read) closes it too.
+            if (!handedOff && !leaveOpen)
+            {
+                stream.Dispose();
+            }
             throw;
         }
     }
@@ -69,13 +75,14 @@ public static class CaptureFileReader
         {
             while (reader.TryReadNext(out var frame))
             {
-                if (frames.Count >= budget.MaxFrames || bytes + frame.Data.Length > budget.MaxBytes)
+                var cost = FrameCost(frame);
+                if (frames.Count >= budget.MaxFrames || bytes + cost > budget.MaxBytes)
                 {
                     stopped = true;
                     break;
                 }
                 frames.Add(frame);
-                bytes += frame.Data.Length;
+                bytes += cost;
             }
         }
         catch (CaptureFileException ex)
@@ -83,6 +90,16 @@ public static class CaptureFileReader
             error = ex;
         }
         return new CaptureFileContent(reader.Format, [.. reader.Sections], [.. reader.Interfaces], frames, stopped, error);
+    }
+
+    /// <summary>
+    /// Bytes a frame is charged against <see cref="CaptureReadLimits.MaxBytes"/>: its captured data plus 2 bytes per comment
+    /// character (the in-memory UTF-16 size of <see cref="CaptureFileFrame.Comment"/>).
+    /// </summary>
+    public static long FrameCost(CaptureFileFrame frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        return frame.Data.Length + (2L * (frame.Comment?.Length ?? 0));
     }
 
     /// <summary>Reads a file from disk; see <see cref="ReadAll(Stream, CaptureReadLimits?, bool)"/>.</summary>

@@ -7,7 +7,7 @@ Independent of the C# code: plain `struct` packing straight from the formats
     python3 make_fixtures.py            # stdlib-only fixtures
     python3 make_fixtures.py --scapy    # also the scapy-*.pcap* files (needs `pip install scapy`)
 
-The expected values are duplicated in FileFormatTests.cs (Fixture* constants); change both together.
+The expected values are written inline in FileFormatTests.cs; change both together.
 """
 import struct
 import sys

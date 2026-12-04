@@ -154,8 +154,17 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   one IDB per interface with `if_name`/`if_description`/`if_filter`/`if_tsresol`=7, EPB + `opt_comment`), `PcapWriter` (ns default, µs
   option), `PcapReader` (µs/ns, LE/BE), `PcapngReader` (multi-section, IDB options incl. `if_tsoffset`, EPB/SPB/OPB, unknown blocks
   skipped, comments), `CaptureFileReader.ReadAll` with the D8 budget, and `CaptureFileException` with block offset. Fixtures from
-  `tests/fixtures/pcap/make_fixtures.py` (struct-packed golden files plus scapy-made files). Still open: the Wireshark-made and
-  `tcpdump` ns fixtures (no such tools in the sandbox; PT0.1 left none) and a `capinfos` run (the test skips without it). Details in `IMPLEMENTATION_NOTES.md`.
+  `tests/fixtures/pcap/make_fixtures.py` (struct-packed golden files plus scapy-made files). Still open: a `tcpdump` ns fixture and
+  a `capinfos` run in CI (the test skips without it; ReviewerBot ran it once with capinfos 4.4.18). Details in `IMPLEMENTATION_NOTES.md`.
+- **Review fixes (ReviewerBot PT1.2 review, FIXES NEEDED: M1, M2; m1–m3; n2–n7):** M1 comment joining is now linear (list + one
+  `string.Join`) and capped per block (64 comments / 65,536 UTF-8 bytes; the 400k-empty-comment case is fast and bounded). M2 the
+  D8 byte budget also charges 2 bytes per comment character, and sections (1,024), interfaces (65,536, file-wide) and
+  section/interface metadata (16 MiB) are capped, one more being corrupt. m1 writers reject frames over the snap length or
+  262,144. m2 reader errors are sticky. m3 tests for data after `opt_endofopt`, FCS/reserved bits in the PCAP link-type field,
+  unknown option codes, hostile inputs and six Wireshark 4.4.18 editcap/mergecap fixtures (`ws-*`, from ReviewerBot's review).
+  n2 pooled writer buffers cleared on return; n3 streams closed on any open failure; n4 `CaptureReadLimits` validated; n5 writer
+  default snap length documented; n6/n7 test and script fixes. Deferred: n1 (extra copies per block), n8 (comment list instead of
+  `\n` join, PT1.13). Still open: a `tcpdump` ns fixture. Details in `IMPLEMENTATION_NOTES.md`.
 
 ### PT1.3 Frame decoder + protocol tree — M
 - **Description:** `FrameDecoder.Summarize` → `FrameSummary` (PacketDotNet; Ethernet/Null/Loop/Raw/LinuxSll/LinuxSll2; IPv4/IPv6/
@@ -329,6 +338,11 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 ---
 
 ## PT2 — Streams and HTTP/CWMP rebuild
+
+> **Note for PT2 (from the PT1.2 review):** frames from PCAPNG Simple Packet Blocks have no timestamp
+> (`CaptureFileFrame.HasTimestamp == false`, time reported as the Unix epoch). Correlation (PT1.8 / PT2.5) and reassembly
+> ordering by time must skip these frames for time-based matching (match them by other means or leave them unlinked), and must
+> not treat the epoch time as real.
 
 | ID | Title | Description | Files | Deps | Size | Acceptance |
 |---|---|---|---|---|---|---|
