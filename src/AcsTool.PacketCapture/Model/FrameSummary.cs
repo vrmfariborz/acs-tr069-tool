@@ -53,6 +53,18 @@ public enum FrameHints
 
     /// <summary>The captured bytes end before the length declared by IP/UDP/TCP (snap length or cut frame).</summary>
     Truncated = 1 << 6,
+
+    /// <summary>PT1.4: the segment starts past the next expected sequence number (gap), or arrives late and fills a gap.</summary>
+    OutOfOrder = 1 << 7,
+
+    /// <summary>PT1.4: a SYN without a SYN-ACK, and this timestamped frame of the conversation is ≥ 3 s after that SYN.</summary>
+    SynUnanswered = 1 << 8,
+
+    /// <summary>PT1.4: payload in a direction that already sent a FIN.</summary>
+    DataAfterFin = 1 << 9,
+
+    /// <summary>PT1.4: a SYN/SYN-ACK starts a new stream on a 4-tuple that had an earlier stream (Wireshark "Port numbers reused").</summary>
+    PortNumbersReused = 1 << 10,
 }
 
 /// <summary>

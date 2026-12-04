@@ -340,3 +340,51 @@ every later comment is dropped), r1-n7 (`PcapngWriter` constructor guards the st
     condition `http.Body is not { Length: > 0 }` already rejects every incomplete body.
   - The exact 64 KiB CWMP edge cannot be reached in one frame: the largest HTTP body one frame can carry is 65,473 bytes
     (Null/IPv6; Raw/Null over IPv4: 65,453), below 65,536.
+
+## PT1.4 TCP stream tracker (branch feat/packet-trace-pt1.4)
+
+- **API:** `TcpStreamTracker.Track(number, ticks, hasTimestamp, frame, link)` → `TcpSegmentResult { Summary, RelativeBases,
+  IsRequestStart, State }`. Overloads take `CapturedFrame`, `RawFrame` or `CaptureFileFrame`. The returned `Summary` is the
+  decoder summary with `StreamId`, `Direction` and stream hints filled in; stored frames are not modified (the ingest pipeline,
+  PT1.6, decides where to keep the result). `GetConversation(id)` / `GetConversations()` return immutable snapshots.
+- **Which frames get a stream:** TCP with both IP addresses and at least 14 TCP header bytes (ports, seq, ack, flags). Not TCP,
+  non-first IP fragments, and TCP headers cut before the flags → `StreamId` −1, `Direction` Unknown, no bases. A truncated TCP
+  header of 14–19 bytes (r1-n11) is tracked by ports/seq/flags; its payload length is 0.
+- **Stream ids (Wireshark-like `tcp.stream` order, from 0):** one current conversation per canonical `TcpStreamKey`. A SYN or
+  SYN-ACK starts a new stream when that direction already has a base and (its seq differs from the base, or the current stream
+  saw a FIN or RST) — Wireshark `packet-tcp.c` "Port numbers reused". A retransmitted SYN with the same seq before any FIN/RST
+  stays in the same stream. Later non-SYN segments of the tuple join the current stream.
+- **Roles:** the SYN (no ACK) sender is the client; the SYN-ACK sender is the server. Without a SYN, the lower port is the
+  server; equal ports → the lower endpoint in canonical order is the server (`RolesFromSyn = false`). A later SYN in the same
+  stream fixes heuristic roles. Earlier frames keep the direction returned at the time.
+- **Relative bases (Wireshark):** first segment of a direction: SYN → base = seq; otherwise base = seq − 1. If the ACK bit is
+  set and the opposite direction has no base yet, opposite base = ack − 1. If the opposite base is still unknown it is reported
+  as 0 (relative ack = raw ack).
+- **Sequence analysis (per direction):** received sequence ranges (SYN and FIN count as one sequence number) are kept merged,
+  at most 32; above that the two ranges with the smallest hole are merged (bounded memory, may hide a small gap). Offsets use
+  signed 32-bit differences from the first sequence seen (Wireshark GT_SEQ/LT_SEQ), exact within 2 GiB.
+  - Retransmission: the segment's whole sequence range was already received. Exception: keep-alive (0–1 byte starting one before
+    the next expected seq, no SYN/FIN), as Wireshark.
+  - Out-of-order: new (not fully received) data that lies below the highest sequence seen, i.e. a late segment filling a hole or
+    a partial overlap. The segment that opens a gap (starts past the next expected seq; tshark "Previous segment not captured")
+    is not `OutOfOrder`; it increments `TcpConversation.Gaps`.
+  - Data after FIN: payload in a direction that already sent a FIN in an earlier segment.
+- **State:** `Reset` if an RST was seen; `Closed` if FINs in both directions; `FinWait` if a FIN in one direction; `Partial` if no
+  SYN/SYN-ACK was seen; `Established` if a SYN-ACK was seen and either the client's handshake ACK or data followed; otherwise
+  `SynSent`.
+- **SYN unanswered ≥ 3 s:** set on a later timestamped frame of a conversation that saw a SYN (no ACK), no SYN-ACK and no RST,
+  when that frame's timestamp is ≥ 3 s after the SYN. Frames without a timestamp (PCAPNG SPB) are not used for this. There is no
+  timer: a conversation whose last frame is the SYN is only flagged when another frame of it arrives.
+- **Request starts (r2):** a client→server segment whose payload starts with an HTTP method token (`GET `, `POST `, `PUT `,
+  `DELETE `, `HEAD `, `OPTIONS `, `PATCH `, `CONNECT `, `TRACE `), not a retransmission and not at a relative sequence already
+  recorded. Stored per conversation as `RequestStart(FrameNumber, relative Sequence)`, max 1,024 (then `DroppedRequestStarts`).
+- **Byte counts:** captured TCP payload bytes per direction, retransmissions included; SYN/FIN are not counted.
+- **Bounded state (deferred PT1.3 n4):** `MaxConversations` (default 65,536) conversations in total (current and superseded
+  streams). When exceeded, the least recently used conversation is evicted (`EvictedConversations`); if it was the current stream
+  of its tuple, the tuple's next segment starts a new stream id. Per direction ≤ 32 sequence ranges; per conversation ≤ 1,024
+  request starts. Hostile tests: 50,000 distinct flows with cap 1,000; 20,000 flows × (SYN, RST, SYN) with cap 500; 5,000 holes in
+  one direction; 20,000 random frames × 6 link types; 20,000 mutated/cut TCP frames.
+- **Never throws:** `Track` wraps the analysis in a catch-all (except `OutOfMemoryException`) that falls back to the decoder
+  summary with `StreamId` −1. The constructor rejects a cap < 1.
+- **tshark comparison:** `tests/fixtures/pcap/pt14-streams.pcap` (scapy, 31 frames). Stream ids and relative seq/ack in Info match
+  tshark 4.4.19 on every frame; retransmission, out-of-order and port-reuse hints agree with tshark's "[TCP …]" prefixes.

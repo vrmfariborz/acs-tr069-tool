@@ -222,6 +222,18 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 - **Deps:** PT1.3.
 - **Acceptance:** Scripted scenarios (handshake/data/FIN; RST mid-stream; retransmission — not counted as a new request start;
   SYN unanswered; port reuse; seq wrap; keep-alive with 3 requests) give expected ids, states, hints and request starts.
+- **Landed (on `feat/packet-trace-pt1.4`, not merged yet):** `Streams/TcpStreamTracker.Track(...)` (overloads for
+  `CapturedFrame`, `RawFrame`, `CaptureFileFrame`) → `TcpSegmentResult` (`Summary` with `StreamId` (0, 1, …; −1 = no stream),
+  `Direction` and stream hints; `RelativeBases` for `InfoFormatter`/`ProtocolTreeBuilder`; `IsRequestStart`; conversation
+  `State`). Stream ids follow Wireshark 4.4 `tcp.stream`: a SYN or SYN-ACK on a 4-tuple whose current stream saw a FIN/RST, or
+  whose seq differs from that direction's base, starts a new stream (`FrameHints.PortNumbersReused`). Client = SYN sender
+  (SYN-ACK sender = server); without a SYN, the lower port is the server. New hints: `OutOfOrder`, `SynUnanswered` (≥ 3 s after a
+  SYN without SYN-ACK, on a later timestamped frame of that conversation), `DataAfterFin`, `PortNumbersReused`.
+  `Model.TcpStreamKey` (canonical), `Model.TcpConversation` snapshots (+ `TcpConversationState`, `RequestStart`).
+  **Deferred n4:** bounded state — at most `MaxConversations` (default 65,536) conversations, least-recently-used eviction
+  (an evicted flow seen again gets a new id); ≤ 32 received sequence ranges per direction; ≤ 1,024 request starts per
+  conversation. Never throws. Fixture `tests/fixtures/pcap/pt14-streams.pcap` (scapy) compared with tshark 4.4.19: stream ids
+  and relative sequence numbers match on all 31 frames. Details in `IMPLEMENTATION_NOTES.md`.
 
 ### PT1.5 PacketStore (linked-first retention) + capture settings — M (was M; +½ d for retention)
 - **Description:** `PacketCaptureSettings` (design §7, incl. r2 `CaptureWithProxy`, `LinkedShare`) as optional
