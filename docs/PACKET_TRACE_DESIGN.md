@@ -443,6 +443,9 @@ public sealed record PacketCaptureSettings(
 - `PacketStore` evicts while `count > MaxFrames || bytes > FrameBudgetBytes` (live) and shows "first frame #N
   (older frames evicted)". Offline files obey the same budget: opening a bigger file loads the first `MaxFrames`/budget and shows
   "file truncated at frame N — open in Wireshark for the rest".
+  For offline files the byte budget also counts frame comments (2 bytes per UTF-16 character), and PCAPNG sections (1,024),
+  interfaces (65,536) and section/interface metadata (16 MiB) are capped so a hostile file cannot exhaust memory with metadata
+  (`CaptureReadLimits`; PT1.2 review M2).
 - Evicting a frame never invalidates `TcpConversation` metadata (counters stay; the "Follow stream" view marks the evicted prefix).
 - Drop accounting is shown in the tab footer and the main status bar: `pkts 123,456 · 87 MB/128 MB · dropped: kernel 0 · if 0 · app 0`.
   Kernel/interface counts come from `ICaptureSession.ReadCounters()` (SharpPcap `Statistics`) polled every 1 s.
