@@ -215,3 +215,144 @@ CWMP rules, relative-seq rule, no Windows fixture). Exceptions:
 - A real "Windows fixture" for relative sequence numbers. None exists; the synthetic tshark-checked session was used instead.
 - Protocol column text (only the Info column and the tree were compared).
 - TCP reassembly or HTTP across segments (PT2 scope).
+
+---
+
+## Re-review 1 @ c9e81f7
+
+- Branch `feat/packet-trace-pt1.3` @ `c9e81f7` (remote tip confirmed with `git ls-remote`). `f817cd0` merges main `0a40b3d` (r5).
+  Fix commit `c9e81f7`: 17 files, +699/-22. `d1ad1f6..f817cd0` only brings in main's docs.
+- Reviewer: ReviewerBot, Fri 2026-12-04, 06:54–07:08 EST (America/New_York)
+- Method: the same private clone `/tmp/rv-pt13/repo` (shared checkout untouched, still on `spike/pt0-npcap`). A baseline
+  worktree at `d1ad1f6` for before/after comparisons, and a separate mutation copy at `c9e81f7`. Release build,
+  `dotnet test --filter "Category!=Perf"`, XPlat coverage. 31 source mutations. Fuzz with a new structured chunked-HTTP /
+  Content-Length generator. Oracle: tshark 4.4.19. Review only; no source changes, commits or pushes; no agents messaged.
+
+### Verdict: OK TO MERGE (nits only)
+
+M1 is fixed: the original repro and every overflow variant I tried no longer throw. m1, m2, m4, n1, n2, n7 and n8 are fixed
+and match tshark where tshark has an opinion. The new issues are nits: two test gaps, one inaccurate tshark citation in a
+comment and the docs, and one pre-existing Info mismatch for truncated TCP headers.
+
+### CI and local runs
+- CI run 47328955495: **success**, head `c9e81f78b390…`, 06:51–06:53 EST. linux and windows both succeeded, and the Windows
+  `--smoke-exit` step ran.
+  - windows: 959 passed, 6 skipped. linux: 958 passed, 7 skipped.
+- Local, 3 runs: **959 passed, 6 skipped, 0 failed** each time. This matches the CI windows job. CoderBot's "958 passed,
+  7 skipped" matches the CI linux job.
+- Coverage, Decode + Model + ByteSource: **lines 1196/1420 (84.2 %), branches 757/1110 (68.2 %)**.
+  - First review: 82.1 % / 65.3 %.
+  - FrameParser: lines 91.3 %, branches 88.9 %. HttpSegment: lines 94.7 %, branches 85.8 %. ByteSource: lines 94.5 %,
+    branches 92.3 %.
+
+### Status of the first-review findings
+
+| Finding | Status | Evidence |
+|---|---|---|
+| **M1** chunk-size overflow | **Fixed** | `HttpSegment.cs:230` parses the size with `uint.TryParse`. `:255` checks `(long)pos + size + 2 > body.Length`. See the probe table below. Mutations M12r (revert to int) and M12b (int math) are killed. |
+| **m1** control chars in SNI / event codes | **Fixed** | `TlsRecordSniffer.cs:153` uses `Latin1`; `InfoFormatter.cs:226` uses `SanitizeText`. SNI `a \x1b[31m \0 \n b é` gives `Client Hello (SNI=a .[31m . . b.)` in Info and in the tree. Event code `1 BOOT&#xA;X` gives `Inform (1 BOOT.X, M Reboot)`. Mutations M18r and M21 are killed. |
+| **m2** only 10 TCP options kept | **Fixed** | `FrameParser.cs:100` is `new TcpOptionInfo[40]`. 40 NOPs give 40 children under "Options: (40 bytes)"; 39 NOPs + EOL also give 40. M08r (40 → 10) is killed. |
+| **m3** test gaps | **Mostly fixed** | 31 mutations: 27 killed, 3 survived, 1 build error. Of the 3 survivors, 2 are equivalent (BodyComplete, 64 KiB limit) and 1 is a real gap (the `+2` in the chunk bounds check, r1-n9). |
+| **m4** TCP data offset < 5 loses the ports | **Fixed** | Data offsets 0–4 over IPv4 and IPv6 give Info `40000 → 7547 [PSH, ACK] Seq=100 Ack=200 Win=8192 Len=0 [Malformed Packet]`, a TCP node, and `Header Length: 8 bytes (2) [bogus, must be at least 20]`. tshark: `… bogus TCP header length (8, must be at least 20)`. |
+| **n1** stale PacketDotNet sentence | **Fixed** | The `FrameParser.cs` xmldoc now says all layers are parsed by bounded, managed code. |
+| **n2** design says PacketDotNet | **Fixed** | `PACKET_TRACE_DESIGN.md:24`, `:135`, `:592-593` now say bounded managed parser, and that PacketDotNet is used only by `PacketBuilder`. |
+| **n7** 256 MiB allocation | **Fixed** | See the allocation table below. M27 and M28 (seekable clamp / 64 KiB start removed) are killed. |
+| **n8** UDP length > IP payload | **Fixed** | `FrameParser.cs:555`. UDP length 19, 400 and 65535 over an 18-byte payload → `Malformed` (IPv4 and IPv6). tshark expert: "Bad length value 400 > IP payload length". Snap-truncated UDP (IP total 100, capture shorter) stays `Truncated`. M22 is killed. |
+| Raw frame, bad IP version (TesterBot) | **Implemented; tshark citation wrong** | `FrameParser.cs:312`. Versions 0, 5, 7 and 15 → `Malformed`, Info `Unknown [Malformed Packet]`. M23 is killed. See r1-n10. |
+| n3–n6 | **Deferred, documented** | TASKS "Deferred from PT1.3 review" block. |
+
+### M1 probes (Ethernet/IPv4/TCP, `Transfer-Encoding: chunked`)
+| Case | InfoFormatter | ProtocolTreeBuilder |
+|---|---|---|
+| Original repro, chunk size `7FFFFFFC`, `7FFFFFFD`, `7FFFFFFE`, `7FFFFFFF`, `80000000`, `FFFFFFFE`, `FFFFFFFF` | `POST /acs`, no throw | ok |
+| Chunk extensions: `7FFFFFFF;ext=1`, `FFFFFFFF;x`, `2;ext`, `;FFFFFF`, `7FFFFFFF;` | no throw | ok |
+| Very long hex: 9, 17 and 5,000 `F`s; 5,000 `0`s; 5,000 `0`s + `2` | no throw | ok |
+| Leading zeros: `00000002`, `00000000000000002` | complete, body `XY` | ok |
+| Signs and spaces: `-2`, `+2`, ` 2`, `2 `, `0x2` | rejected as a chunk size (not complete), no throw | ok |
+| Content-Length `9223372036854775807` | `POST /acs`, body incomplete | ok |
+| Content-Length `9223372036854775808`, 30 nines | parsed as absent → n3 path (`BodyComplete=true`, empty body), `POST /acs`, no label | ok |
+
+Why the long-math check is safe: `size` is a `uint` and `body.Length` is an `int`. When `size > int.MaxValue`,
+`(long)pos + size + 2` is always greater than `body.Length`, so `||` short-circuits before `body[pos + (int)size]`. The
+`(int)size` cast on the slice and on `pos +=` is only reached when `(long)pos + size + 2 <= body.Length`, so `size` fits in an int.
+
+### n7 allocation repro (MaxBlockBytes = 256 MiB)
+| File | Stream | d1ad1f6 | c9e81f7 |
+|---|---|---|---|
+| 28-byte pcapng, SHB length 0x10000000 | seekable / non-seekable / non-seekable 1-byte reads | 256.00 MiB | **0.06–0.07 MiB** |
+| 36-byte pcapng, SHB + IDB length 0x10000000 | same 3 modes | 256.00 MiB | **0.06 MiB** |
+| 40-byte pcap, record incl_len 0x0FFFFFFF | same 3 modes | 256.00 MiB | **0.06 MiB** |
+
+All 16 in-tree pcap/pcapng fixtures read the same on both versions (same frame counts, same KiB-level allocation). The
+read semantics are unchanged. `Remaining` includes the unconsumed detection prefix, and its `Length` call is wrapped in
+try/catch.
+
+### m3: equivalence claims
+The repo has **no written equivalence explanation**. I found none in IMPLEMENTATION_NOTES, TASKS, the commit message or the
+test comments. TASKS only says "m3 tests for the CWMP BodyComplete gate and the mutation survivors". My own judgement:
+- **"ignore BodyComplete" (M13, survived): equivalent. Confirmed.** `HttpSegment` sets `Body` only together with
+  `BodyComplete = true`: chunked `:125-126`, Content-Length `:135-139`, request without CL `:145-147` (empty array). The
+  probe covered 10 header/body combinations, and `Body` was never non-null while `BodyComplete` was false. So the next term
+  in `InfoFormatter.cs:202`, `http.Body is not { Length: > 0 }`, already rejects every incomplete body. The new tests
+  `Format_ChunkedInformXmlCompleteButFinalChunkMissing_ShowsHttpOnly` and `Format_ContentLengthLargerThanPresentButXmlComplete_ShowsHttpOnly`
+  pass, but they cannot kill this mutant.
+- **"len < 2" (M07, TCP option length): not equivalent.** `len < 1` lets option length 1 through without `Malformed`. The new
+  `TcpOptionLengthOne_IsMalformed` kills it. M29 (drops the length check entirely) is killed by both option-length tests.
+- **64 KiB CWMP limit (M14, survived): equivalent for one frame. Confirmed.** The largest HTTP body one frame can carry:
+  - Raw/IPv4: 65,453 bytes (IP packet 65,535).
+  - Null/IPv4: 65,453.
+  - Null/IPv6: 65,473.
+
+  All are below 65,536. IPv6 payload length 0 (jumbogram/TSO) is not a way around this: the frame becomes `Malformed` and
+  the transport is not decoded. The new `Format_LargestCwmpBodyInOneFrame_IsLabelled` therefore only tests the below-limit
+  path. The old `CwmpBodyOverSmallLimit_IsNotParsed` is still not an over-limit test: its frame is 66,083 bytes but its
+  IPv4 total length field is **533**. It gives `POST /acs` because the body is clipped, not because of the limit.
+
+### Mutations (31; PacketCapture tests, Perf excluded)
+- **Killed (27):** M01, M02, M03, M04, M05, M06, M07, M08r, M09, M10, M11, M12b, M12r, M15, M17, M18r, M19, M20, M21, M22,
+  M23, M24, M25, M26, M27, M28, M29.
+- **Survived (3):**
+  - M12c: chunk bounds check without `+2`. **Real gap**, see r1-n9.
+  - M13: ignore BodyComplete. Equivalent.
+  - M14: ignore the 64 KiB limit. Equivalent for one frame.
+- **Build error (1):** M16, as in the first review.
+- First review: 6 killed, 13 survived, 1 build error out of 20.
+
+### Fuzz (harness `/tmp/rv-pt13/fuzz2`)
+- Adds a structured generator for chunked HTTP / Content-Length over TCP: random hex chunk sizes of 0–11 digits, optional
+  extensions, missing CRLFs, control bytes.
+- 280 seed frames. Truncation at every offset × 7 link kinds: 224,805 cases.
+- **Total 676,239 cases: 0 exceptions, 0 runs > 1 s (max 22.0 ms), 0 allocations > 16 MiB (max 90.4 KiB), 0 bad trees,
+  0 Info strings with control characters.**
+
+### PACKET_TRACE_TASKS merge
+`git diff 0a40b3d c9e81f7 -- docs/PACKET_TRACE_TASKS.md` shows only these changes:
+- Line 170: the PT1.3 description changes from "(PacketDotNet;" to "(bounded managed parser, not PacketDotNet — see Landed;".
+- The PT1.3 Landed note, the "Review fixes (ReviewerBot PT1.3 @ d1ad1f6…)" block and the "Deferred from PT1.3 review"
+  block (n3–n6) are added.
+
+The r5 fixtures wording (in the r4 Refinement block) and the r4 Refinement block itself are kept. **The merge resolution is
+correct.**
+
+### New findings (nits)
+- **r1-n9 (nit, test gap)** `HttpSegment.cs:255`. No test covers a chunk whose data runs to the end of the segment without its
+  trailing CRLF. Mutation M12c, which drops the `+2`, survives the suite. With that mutant, payload
+  `Transfer-Encoding: chunked\r\n\r\n2\r\nXY` makes both `Format` and `Build` throw `IndexOutOfRangeException`. The current
+  code is correct. Fix: add a theory with payloads `2\r\nXY` and `2\r\nXY\r` and assert `POST /acs` with no exception.
+- **r1-n10 (nit, docs/comment)** `FrameParser.cs:313-314`, `IMPLEMENTATION_NOTES.md:324`, TASKS "Review fixes" block. These
+  say tshark marks a Raw frame whose version nibble is neither 4 nor 6 as "[Malformed Packet]". With tshark 4.4.19 it does
+  not. Full 40-byte and 20-byte Raw frames with versions 0, 5, 7 and 15 show "Raw packet data" with no expert item. Only a
+  **1-byte** Raw frame shows "Raw packet data[Malformed Packet]", and that is because it is truncated (0x45 and 0x60 are
+  malformed too). Our behaviour (flag `Malformed`) is a reasonable choice for TesterBot's note. Fix: reword the comment to
+  say it is our choice, not tshark's, or cite the 1-byte case only.
+- **r1-n11 (nit, pre-existing, not from this fix)** A truncated TCP header of 4–19 bytes records the ports, but sets
+  `TransportKind.Other` (`FrameParser.cs:606-611`). So Info is `IPv4 protocol TCP (6) [Malformed Packet]` and there is no TCP
+  node. tshark shows `40000 → 7547[Malformed Packet]`. This is the same class of problem as m4 and was also in d1ad1f6.
+  Fix: set `TransportKind.Tcp` when at least 4 bytes are present, and add a TCP node over the available bytes.
+
+### Not verified
+- Windows runtime behaviour beyond the green CI windows job.
+- Streams where `CanSeek` is true but `Length` throws. The code path exists (try/catch → grow from 64 KiB) but I did not
+  exercise it.
+- IPv6 jumbograms with the Jumbo Payload hop-by-hop option (RFC 2675).
+- Reassembly across segments (PT2 scope).
