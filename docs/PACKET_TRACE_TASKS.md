@@ -8,7 +8,9 @@
 | Baseline | `main` @ `479639b` |
 | Target framework | net10.0 (App net10.0-windows) |
 | Status | **Approved 2026-11-05** — Fariborz: "Its approved skip the M5 and build proxy-tab packet plan." All decisions D1–D16 locked (design §14). **D1 overridden: PT starts now on current `main`; M5 (TLS) is deferred** and will rebase onto PT later. |
-| Revision | **r3 (2026-11-05):** decisions locked; "after M5" dependencies removed; M5 follow-ups listed in §"M5 rebase notes".<br>**r2 (2026-11-05):** Proxy-tab integration promoted into the MVP (Fariborz: "Inform arrives → see the session and its packets in Proxy"). PT1 re-ordered around that story; the standalone Packet Trace tab is now secondary and off the critical path. |
+| Revision | **r3 (2026-11-05):** decisions locked; "after M5" dependencies removed; M5 follow-ups listed in §"M5 rebase notes".<br>**r4 (2026-12-04):** PT1.3 onward checked against the PT1.1 code on `main` @ `720d676` and the PT1.2 code on
+`feat/packet-trace-pt1.2` @ `2f977fd` (see "Changelog" at the end). PT1.2 notes from that branch are included here so they are
+not lost if this docs branch merges first.<br>**r2 (2026-11-05):** Proxy-tab integration promoted into the MVP (Fariborz: "Inform arrives → see the session and its packets in Proxy"). PT1 re-ordered around that story; the standalone Packet Trace tab is now secondary and off the critical path. |
 
 Sizes: **S** ≤ ½ day · **M** 1–2 days · **L** 3–5 days (one developer). Task IDs use the prefix `PT` so they cannot collide with
 PLAN `Tn.x` or `M5-` IDs. "Files" lists the main files; **(new)** marks new files. Event ids for logging: **7000–7099**.
@@ -172,10 +174,20 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   (Ethernet, IP, TCP incl. options, UDP, ICMP, DNS summary, TLS record header + handshake type + ClientHello SNI, HTTP first line +
   complete headers in segment). `InfoFormatter` (Wireshark-like Info, plus `Inform (1 BOOT)` when the segment holds a complete
   small CWMP body — otherwise just `POST /acs`).
-- **Files:** `src/AcsTool.PacketCapture/Decode/*.cs`, `Model/*.cs` (new), `tests/AcsTool.Testing/PacketBuilder.cs` (new), tests.
+- **Files:** `src/AcsTool.PacketCapture/Decode/*.cs`, `Model/*.cs` (new; design §6.1 `FrameSummary`, `ProtocolNode`), `tests/AcsTool.Testing/PacketBuilder.cs` (new), tests.
 - **Deps:** PT0.2.
 - **Acceptance:** Each link type × IPv4/IPv6 × TCP/UDP/ICMP summarised correctly; tree ranges nest without overlap; 10,000 random
   byte arrays never throw; relative seq numbers match Wireshark on the Windows fixture.
+- **Refinement (r4, from PT1.1/PT1.2 code):**
+  - Inputs: live frames arrive as `RawFrame(InterfaceId, TimestampTicksUtc, OriginalLength, ReadOnlyMemory<byte> Data)`
+    (`Backend/RawFrame.cs`); file frames as `CaptureFileFrame` (`Files/CaptureFileModel.cs`, adds `Comment`, `HasTimestamp`).
+    Decode from `ReadOnlySpan<byte>` so both work without copying.
+  - Link type: live sessions expose `ICaptureSession.LinkType` (`LinkKind`); file interfaces expose
+    `CaptureFileInterface.Link` via `LinkTypes.ToLinkKind(int)` (`Files/LinkTypes.cs`, which also maps the alternate DLT_RAW
+    values 12 and 14). `LinkKind` lives in `Backend/LinkKind.cs` (not `Model/`). Reuse these; don't add a second DLT table.
+  - Timestamps: keep ticks as delivered (`CaptureTimestamps.ToTicksUtc` already converts file units). Frames with
+    `HasTimestamp == false` (PCAPNG SPB) must keep that flag through `CapturedFrame` so PT1.8/PT2 can skip them for time matching.
+  - Fixtures: the decoder tests can reuse `tests/fixtures/pcap/` (synthetic, scapy and `ws-*` files) as real-world frame sources.
 - **Landed (on `feat/packet-trace-pt1.3`, not merged yet):** `FrameDecoder.Summarize(ReadOnlySpan<byte>, LinkKind)` (+ overloads for
   `RawFrame` and `CaptureFileFrame`) → `Model.FrameSummary` (design §6.1; `StreamId` = −1 and `Direction` = Unknown until PT1.4;
   hints `Malformed`, `Rst`, `ZeroWindow`, `Fragmented`, `Truncated`). `ProtocolTreeBuilder.Build(frame, link, TcpRelativeBases?)` →
@@ -221,6 +233,10 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 - **Deps:** PT1.1, PT1.3, PT1.4, PT1.5.
 - **Acceptance:** 100k frames flood: `appDropped + stored == pushed`, per-device order kept; stop ≤ 2 s; start/stop/start;
   callback path allocates only the frame copy (`Category=Perf`).
+- **Refinement (r4):** the `onFrame` callback passed to `ICaptureSession.Start` must not call `Stop`/`Dispose` on that session
+  (PT1.1 re-review, documented in the xmldoc): the ingest side signals its own loop/another thread to stop. `OpenFileAsync` reads
+  through `CaptureFileReader.Open`/`ReadAll` (PT1.2), which is pull-based and has **no cancellation token**; run it on a background
+  thread and check cancellation between frames (or add a token overload in PT1.13).
 
 ### PT1.7 BPF capture-filter builder — S
 - **Description:** `CaptureFilterBuilder.Build(...)` per design §8.1; `ForSession(SessionSnapshot)`; **(r2)** regenerated on
@@ -307,6 +323,13 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 - **Deps:** PT1.2 (writer), PT1.8, PT1.11, D6, D7.
 - **Acceptance:** As r1 (masking Basic/Digest incl. split header, lengths and checksums valid, comments present, PCAP split,
   cancellation leaves no file) + exchange-scope export contains exactly `ForExchange` frames.
+- **Refinement (r4, PT1.2 writer API):** use `PcapngWriter(Stream, PcapngWriterOptions?, leaveOpen)` + `AddInterface(PcapngInterface)`
+  (link type, snap length, `if_name`, `if_description`, `if_filter`) + `WritePacket(interfaceId, ticks, originalLength, data, comment)`;
+  PCAP via `PcapWriter(Stream, linkType, snapLength, precision)`. Atomic temp-file + rename is the export service's job (the
+  writers don't do it). Pass the capture's snap length (D8: 65,535) — the writers default to 262,144 (PT1.2 n5) and throw
+  `ArgumentOutOfRangeException` for frames over the snap length or 262,144 (m1), so export must clamp/skip rather than fail the whole
+  export. PCAP timestamp precision: the writer defaults to ns (lossless); for the "legacy" PCAP option offer µs in the dialog or
+  default PCAP to µs (PT1.2 review judgement call; default here: dialog choice, default µs for PCAP).
 
 ### PT1.13 Packet Trace tab (capture console) — M (was L; reduced by reusing PT1.9) · off the critical path
 - **Description:** `PacketTraceViewModel` (live/file source, device picker, filter editor with regenerate/validate/pin override,
@@ -319,6 +342,20 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 - **Deps:** PT1.2 (reader), PT1.6, PT1.9.
 - **Acceptance:** 50k frames in 2 s → ≤ 25 dispatches; file open shows frames without native lib; pinned filter shows as `custom`
   on the Proxy chip; "No session" toggle lists exactly `UnlinkedCwmpConversations`; Windows W-PT-05/06/07/11.
+- **Refinement (r4, PT1.2 reader API and carry-overs):**
+  - *Open file* uses `CaptureFileReader.Open(Stream)` → `ICaptureFileReader.TryReadNext(out CaptureFileFrame)` (pull-based,
+    sticky errors after a `CaptureFileException`) or `CaptureFileReader.ReadAll(path, CaptureReadLimits)`. `ReadAll` returns
+    `CaptureFileContent` with `StoppedAtLimit` and `Error` (partial result + offset) — show "file truncated at frame N" /
+    "corrupt at byte offset N" from these.
+  - Mapping `CaptureFileFrame` → `CapturedFrame` (design §6.1) happens here: add `HasTimestamp` to `CapturedFrame`; carry
+    `Comment`; the interface table comes from `ICaptureFileReader.Interfaces` (file-global `Id`, with `SectionIndex`/`LocalId`).
+  - **Deferred from PT1.2 review — n8:** keep multiple `opt_comment`s as a list instead of the `\n`-joined string when a
+    comment itself contains `\n`. Do it in this mapping if cheap; otherwise keep the joined string (accepted behaviour).
+  - **Deferred from PT1.2 review — n1:** each block body is copied up to 3 times in `PcapngReader`. Performance only; fix here
+    only if opening large files (> 100 MB) is slow in practice.
+  - Design §9's optional fallback to SharpPcap's reader for unrecognised formats is **not** implemented (PT1.2 review); not needed
+    for the MVP — unrecognised files show `CaptureFileException` text.
+  - Cancellation: the reader has no token; check cancellation between frames when loading on a background thread.
 
 ### PT1.14 Docs — S
 - **Description:** User guide: **`proxy-mode.md` gains "Packets for a session"** (primary story, toggle, chip, Packets tab, basis
@@ -484,3 +521,27 @@ matching by request order + time fallback, exact in PT2).
 Unchanged: D2 no conditional compilation · D3 Npcap not bundled · D4 `asInvoker` · D5 managed file I/O · D6 PCAPNG default ·
 D7 masking on · D10 auto devices incl. Loopback (now the normal path) · D12 wire sessions display-only · D13 additive Core endpoints ·
 D14 no TLS decryption on Windows.
+
+---
+
+## Changelog
+
+- **r4 (2026-12-04, PlannerBot, branch `docs/installer-plan`):** checked PT1.3 onward against PT1.1 (`main` @ `720d676`) and
+  PT1.2 (`feat/packet-trace-pt1.2` @ `2f977fd`).
+  - PT1.2: included the "Landed" and "Review fixes" notes written on the PT1.2 branch (writer/reader list, M1/M2, m1–m3, n2–n7,
+    deferred n1/n8).
+  - PT1.2 fixtures — **TesterBot note (2026-12-04, PT1.2 re-pass @ `2f977fd`, Info):** there is no in-tree generator for the
+    `ws-*` fixtures; they were produced with Wireshark 4.4.18 `editcap`/`mergecap`. `make_fixtures.py` regenerates only the
+    synthetic files (and the scapy files with `--scapy`). Treat `ws-*` as checked-in binaries; their provenance is in
+    `IMPLEMENTATION_NOTES.md` § "Capture file formats". No action needed unless the `ws-*` files must change.
+  - PT1.3: added inputs (`RawFrame`, `CaptureFileFrame`), existing link-type mapping (`LinkKind`, `LinkTypes.ToLinkKind`),
+    `HasTimestamp` carry-through, fixture reuse. Files list: `LinkKind` is in `Backend/`.
+  - PT1.6: `onFrame` must not stop/dispose its session; reader has no cancellation token.
+  - PT1.12: concrete writer API; pass capture snap length (writer default 262,144); handle m1 frame-size exceptions; PCAP µs option.
+  - PT1.13: concrete reader API (`CaptureFileReader`, `ICaptureFileReader`, `CaptureFileContent`), `CaptureFileFrame` →
+    `CapturedFrame` mapping with `HasTimestamp`, deferred n1/n8, design §9 SharpPcap fallback not implemented, cancellation.
+  - PT2: included the PT1.2-branch note to skip SPB frames (`HasTimestamp == false`) in time-based correlation/reassembly.
+  - PT0.1 brief: the old docs branch `feat/packet-trace-design` (02bc82b) is a strict ancestor of `main`, and that branch has
+    older wording than `main` (it predates the PT0.2 "Landed" note and the observed CI runner facts). So the PT0.1 brief content is
+    already on `main`, and nothing was taken from 02bc82b. The PT0.1 spike findings themselves are still not merged
+    (`spike/pt0-npcap` @ 34811c1).
