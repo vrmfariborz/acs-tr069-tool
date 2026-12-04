@@ -37,6 +37,7 @@ You don't need to know C# to use the app. Basic TR-069 knowledge helps; [tr069-p
 | Document | Read it when you want to... |
 |---|---|
 | [getting-started.md](getting-started.md) | install the .NET 10 SDK, build, publish and start the app for the first time |
+| [INSTALLER_TASKS.md](../INSTALLER_TASKS.md) | the planned Windows x64 installer on GitHub Releases (INS-T00–T11); INS-T11 will replace the getting-started "publish a folder" steps |
 | [ui-tour.md](ui-tour.md) | know what every window, tab, field and button does, with defaults |
 | [proxy-mode.md](proxy-mode.md) | put the tool between a modem and your ACS, read the feed, understand session outcomes and error classes |
 | [simulator-mode.md](simulator-mode.md) | build CPE profiles and send custom Informs |

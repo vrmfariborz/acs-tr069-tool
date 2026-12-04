@@ -1,7 +1,7 @@
 # AcsTool — ACS TR-069 Proxy & Inform Simulator
 
 A Windows desktop tool (WPF, .NET 10) that sits between CPEs and an ACS as a capturing TR-069/CWMP proxy, and simulates CPEs sending Informs.
-See `docs/PLAN.md` for the design and `docs/IMPLEMENTATION_NOTES.md` for status, deviations and known gaps.
+See `docs/PLAN.md` for the design and `docs/IMPLEMENTATION_NOTES.md` for status, deviations and known gaps. The Windows x64 installer (GitHub Releases) is planned in [`docs/INSTALLER_TASKS.md`](docs/INSTALLER_TASKS.md).
 
 **New here? Read the [User Guide](docs/user-guide/README.md)**: getting started, a tour of every screen, proxy and simulator how-tos, the settings reference, a TR-069 primer, troubleshooting and the roadmap.
 
