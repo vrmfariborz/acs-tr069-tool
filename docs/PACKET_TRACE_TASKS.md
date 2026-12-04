@@ -176,6 +176,18 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 - **Deps:** PT0.2.
 - **Acceptance:** Each link type × IPv4/IPv6 × TCP/UDP/ICMP summarised correctly; tree ranges nest without overlap; 10,000 random
   byte arrays never throw; relative seq numbers match Wireshark on the Windows fixture.
+- **Landed (on `feat/packet-trace-pt1.3`, not merged yet):** `FrameDecoder.Summarize(ReadOnlySpan<byte>, LinkKind)` (+ overloads for
+  `RawFrame` and `CaptureFileFrame`) → `Model.FrameSummary` (design §6.1; `StreamId` = −1 and `Direction` = Unknown until PT1.4;
+  hints `Malformed`, `Rst`, `ZeroWindow`, `Fragmented`, `Truncated`). `ProtocolTreeBuilder.Build(frame, link, TcpRelativeBases?)` →
+  root `Frame` node with sibling layer nodes (link layer incl. 802.1Q, IPv4/IPv6 incl. extension headers, TCP incl. options,
+  UDP, ICMP/ICMPv6, DNS summary, TLS record layer + handshake type + ClientHello SNI, "HTTP (segment)" start line + complete
+  headers). `InfoFormatter.Format` (Wireshark-style TCP/UDP/ICMP/DNS/TLS Info; HTTP request `POST /acs`; `, Inform (1 BOOT)`
+  appended when the segment holds the complete HTTP body, Content-Length or chunked, ≤ 64 KiB, parsed by Core's `CwmpParser`).
+  `Model.CapturedFrame` (adds `HasTimestamp`, kept from `CaptureFileFrame` for SPB frames). `tests/AcsTool.Testing/PacketBuilder.cs`.
+  Deviation: decoding is a bounded managed parser, not PacketDotNet — PacketDotNet 1.4.8 throws `NotImplementedException` for
+  DLT_LOOP, throws on some truncated frames, and its `TcpPacket.OptionsCollection` loops forever on a TCP option with length 0.
+  PacketDotNet is used by `PacketBuilder`. Relative sequence numbers: `TcpRelativeBases` + Wireshark's first-segment rule;
+  verified against tshark 4.4.19 on a synthetic TCP session (no Windows fixture exists). Details in `IMPLEMENTATION_NOTES.md`.
 
 ### PT1.4 TCP stream tracker — S/M
 - **Description:** Stream ids (new id on SYN after FIN/RST on the same tuple), client/server roles, per-direction byte counts,
