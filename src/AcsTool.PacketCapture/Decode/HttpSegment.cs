@@ -226,7 +226,8 @@ internal sealed class HttpSegment
             {
                 sizeText = sizeText[..semi];
             }
-            if (!int.TryParse(sizeText.Trim(), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var size))
+            // Unsigned: 8 hex digits can exceed int.MaxValue (PT1.3 review M1).
+            if (!uint.TryParse(sizeText.Trim(), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var size))
             {
                 return false;
             }
@@ -251,7 +252,7 @@ internal sealed class HttpSegment
                 }
                 return false;
             }
-            if (pos + size + 2 > body.Length || body[pos + size] != (byte)'\r' || body[pos + size + 1] != (byte)'\n')
+            if ((long)pos + size + 2 > body.Length || body[pos + (int)size] != (byte)'\r' || body[pos + (int)size + 1] != (byte)'\n')
             {
                 return false;
             }
@@ -259,8 +260,8 @@ internal sealed class HttpSegment
             {
                 return false; // complete but too big to inspect
             }
-            output.Write(body.Slice(pos, size));
-            pos += size + 2;
+            output.Write(body.Slice(pos, (int)size));
+            pos += (int)size + 2;
         }
         return false;
     }
@@ -274,5 +275,21 @@ internal sealed class HttpSegment
             chars[i] = b is >= 0x20 and < 0x7F ? (char)b : '.';
         }
         return new string(chars);
+    }
+
+    /// <summary>Replaces control and non-ASCII characters in a decoded string with '.' (same rule as <see cref="Latin1"/>).</summary>
+    internal static string SanitizeText(string s)
+    {
+        char[]? chars = null;
+        for (var i = 0; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (c is < ' ' or >= '\x7F')
+            {
+                chars ??= s.ToCharArray();
+                chars[i] = '.';
+            }
+        }
+        return chars is null ? s : new string(chars);
     }
 }

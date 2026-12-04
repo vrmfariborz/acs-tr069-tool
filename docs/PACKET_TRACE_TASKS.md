@@ -200,6 +200,17 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   DLT_LOOP, throws on some truncated frames, and its `TcpPacket.OptionsCollection` loops forever on a TCP option with length 0.
   PacketDotNet is used by `PacketBuilder`. Relative sequence numbers: `TcpRelativeBases` + Wireshark's first-segment rule;
   verified against tshark 4.4.19 on a synthetic TCP session (no Windows fixture exists). Details in `IMPLEMENTATION_NOTES.md`.
+- **Review fixes (ReviewerBot PT1.3 @ `d1ad1f6`, FIXES NEEDED):** M1 chunked-HTTP chunk size overflow (unsigned size, `long`
+  bounds check); m1 control characters sanitised in TLS SNI and CWMP event codes; m2 TCP option list 10 → 40; m3 tests for the
+  CWMP `BodyComplete` gate and the mutation survivors; m4 bogus TCP data offset (< 5) keeps the ports and the TCP node and sets
+  `Malformed`; n1/n2 stale PacketDotNet mentions removed; n7 readers allocate at most the remaining stream length (or grow in
+  64 KiB chunks for non-seekable streams); n8 UDP length > IP payload → `Malformed` (tshark "[BAD UDP LENGTH …]"). TesterBot
+  info: a Raw frame whose version nibble is neither 4 nor 6 is `Malformed`; `LinkKind.Other` stays unflagged (unknown
+  encapsulation).
+- **Deferred from PT1.3 review:** n3 (a request with no Content-Length/Transfer-Encoding is `BodyComplete = true` with an empty
+  body — PT2 reassembly must not trust it as "nothing follows"); n4 (PT1.4's stream tracker needs a cap on the per-flow
+  `TcpRelativeBases` map); n5 (documented: > 2 VLAN tags / > 8 IPv6 extension headers stop without `Malformed`); n6
+  (`Summarize`/`Build`/`Format` each build their own parser and copy the frame — pooled buffers / shared parse later).
 
 ### PT1.4 TCP stream tracker — S/M
 - **Description:** Stream ids (new id on SYN after FIN/RST on the same tuple), client/server roles, per-direction byte counts,

@@ -149,7 +149,8 @@ internal static class TlsRecordSniffer
                     }
                     if (nameType == 0)
                     {
-                        return Encoding.ASCII.GetString(hs.Slice(p + 3, nameLen));
+                        // Latin1 sanitises control/non-ASCII bytes to '.' (PT1.3 review m1).
+                        return HttpSegment.Latin1(hs.Slice(p + 3, nameLen));
                     }
                     p += 3 + nameLen;
                 }

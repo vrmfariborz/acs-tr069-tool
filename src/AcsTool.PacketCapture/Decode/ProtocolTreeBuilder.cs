@@ -177,7 +177,9 @@ public static class ProtocolTreeBuilder
             kids.Add(ProtocolNode.Leaf($"Sequence Number: {t.Seq.ToString(Inv)}", o + 4, 4));
             kids.Add(ProtocolNode.Leaf($"Acknowledgment Number: {t.Ack.ToString(Inv)}", o + 8, 4));
         }
-        kids.Add(ProtocolNode.Leaf($"Header Length: {t.HeaderLength.ToString(Inv)} bytes ({(t.HeaderLength / 4).ToString(Inv)}), Flags: 0x{((ushort)t.Flags).ToString("x3", Inv)} ({ProtocolNames.TcpFlagsText(t.Flags)})", o + 12, 2));
+        var shownHeaderLength = t.BogusDataOffset ? t.DeclaredHeaderLength : t.HeaderLength;
+        var bogus = t.BogusDataOffset ? " [bogus, must be at least 20]" : string.Empty;
+        kids.Add(ProtocolNode.Leaf($"Header Length: {shownHeaderLength.ToString(Inv)} bytes ({(shownHeaderLength / 4).ToString(Inv)}){bogus}, Flags: 0x{((ushort)t.Flags).ToString("x3", Inv)} ({ProtocolNames.TcpFlagsText(t.Flags)})", o + 12, 2));
         kids.Add(ProtocolNode.Leaf($"Window: {t.Window.ToString(Inv)}", o + 14, 2));
         kids.Add(ProtocolNode.Leaf($"Checksum: 0x{BinaryPrimitives.ReadUInt16BigEndian(s[(o + 16)..]).ToString("x4", Inv)}", o + 16, 2));
         kids.Add(ProtocolNode.Leaf($"Urgent Pointer: {BinaryPrimitives.ReadUInt16BigEndian(s[(o + 18)..]).ToString(Inv)}", o + 18, 2));

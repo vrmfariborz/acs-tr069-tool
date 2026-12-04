@@ -132,4 +132,48 @@ public class DecoderHostileInputTests
 
         Assert.Equal("POST /acs", InfoFormatter.Format(frame, LinkKind.Ethernet));
     }
+
+    // PT1.3 review M1: chunk sizes 7FFFFFFC-7FFFFFFF overflowed pos + size + 2 (IndexOutOfRange); 80000000-FFFFFFFF parsed as
+    // negative ints (ArgumentOutOfRange from Slice).
+    [Theory]
+    [InlineData("7FFFFFFC")]
+    [InlineData("7FFFFFFD")]
+    [InlineData("7FFFFFFE")]
+    [InlineData("7FFFFFFF")]
+    [InlineData("80000000")]
+    [InlineData("FFFFFFFE")]
+    [InlineData("FFFFFFFF")]
+    public void ChunkedHttp_HugeChunkSize_NeverThrows(string size)
+    {
+        var http = $"POST /acs HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nab\r\n0\r\n\r\n";
+        var frame = new PacketBuilder().WithTcp("PSH,ACK").WithPayload(http).Build();
+
+        Assert.Equal("POST /acs", InfoFormatter.Format(frame, LinkKind.Ethernet));
+        var tree = ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet);
+        ProtocolTreeTests.AssertNesting(tree, frame.Length);
+    }
+
+    [Fact]
+    public void ChunkedHttp_AnyEightHexDigitChunkSize_NeverThrows()
+    {
+        var rng = new Random(20261204);
+        var sizes = new List<uint> { 0, 1, 2, 0x7FFFFFFB, 0x7FFFFFFC, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF };
+        for (var i = 0; i < 3000; i++)
+        {
+            sizes.Add((uint)rng.NextInt64(0, 1L << 32));
+        }
+        foreach (var size in sizes)
+        {
+            foreach (var upper in new[] { "X8", "x8" })
+            {
+                var text = size.ToString(upper, System.Globalization.CultureInfo.InvariantCulture);
+                var http = $"POST /acs HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{text}\r\nab\r\n0\r\n\r\n";
+                var frame = new PacketBuilder().WithTcp("PSH,ACK").WithPayload(http).Build();
+                var info = InfoFormatter.Format(frame, LinkKind.Ethernet);
+                var tree = ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet);
+                Assert.StartsWith("POST /acs", info, StringComparison.Ordinal);
+                ProtocolTreeTests.AssertNesting(tree, frame.Length);
+            }
+        }
+    }
 }

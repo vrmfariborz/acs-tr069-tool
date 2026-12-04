@@ -75,6 +75,9 @@ internal struct TransportInfo
     public uint Ack;
     public ushort Window;
     public int TcpOptionCount;
+    /// <summary>TCP data offset field &lt; 5: <see cref="HeaderLength"/> is the fixed 20-byte header shown, <see cref="DeclaredHeaderLength"/> the bogus value.</summary>
+    public bool BogusDataOffset;
+    public int DeclaredHeaderLength;
     public byte IcmpType;
     public byte IcmpCode;
     public ushort IcmpId;
@@ -83,7 +86,7 @@ internal struct TransportInfo
 
 /// <summary>
 /// Bounded, exception-free parser for the layers PT1.3 decodes. Link-layer headers (Ethernet, 802.1Q, Null/Loop, Linux
-/// SLL/SLL2, Raw) are parsed here; PacketDotNet parses the IP and TCP/UDP headers of a validated IP packet.
+/// SLL/SLL2, Raw), IP (IPv4/IPv6 incl. extension headers) and TCP/UDP/ICMP headers are all parsed here by bounded, managed code.
 /// </summary>
 internal sealed class FrameParser
 {
@@ -93,7 +96,8 @@ internal sealed class FrameParser
     private readonly byte[] _bytes;
     private readonly int _length;
     private readonly List<LinkHeader> _links = [];
-    private readonly TcpOptionInfo[] _tcpOptions = new TcpOptionInfo[10];
+    // 40 one-byte options (NOPs) fit in the 40-byte TCP option area (PT1.3 review m2).
+    private readonly TcpOptionInfo[] _tcpOptions = new TcpOptionInfo[40];
 
     public FrameParser(ReadOnlySpan<byte> frame, LinkKind link)
     {
@@ -305,6 +309,13 @@ internal sealed class FrameParser
         {
             ParseIPv6(s, offset);
         }
+        else if (Link == LinkKind.Raw)
+        {
+            // DLT_RAW carries IP only; tshark marks a Raw frame whose version nibble is neither 4 nor 6 as malformed
+            // ("Raw packet data [Malformed Packet]"). LinkKind.Other (unsupported link types) is left unflagged: the
+            // encapsulation is unknown, so the bytes cannot be judged malformed.
+            Malformed();
+        }
     }
 
     private void ParseIPv4(ReadOnlySpan<byte> s, int offset)
@@ -502,6 +513,21 @@ internal sealed class FrameParser
 
     private bool MoreFragmentsV6;
 
+    /// <summary>End offset of the IP packet as declared by the IP header (may be beyond the captured bytes when snap-truncated).</summary>
+    private int DeclaredIpPayloadEnd()
+    {
+        if (!Ip.Present)
+        {
+            return Span.Length;
+        }
+        var declared = Ip.Offset + Ip.TotalLength;
+        if (Ip.IsV6 && Ip.TotalLength == 40)
+        {
+            return Math.Max(declared, Span.Length); // payload length 0 (jumbogram / unset): no declared end
+        }
+        return declared;
+    }
+
     private void ParseTransport(ReadOnlySpan<byte> s, int offset, int end, byte protocol)
     {
         var avail = end - offset;
@@ -526,9 +552,14 @@ internal sealed class FrameParser
                 {
                     Malformed();
                 }
+                else if (udpLen > DeclaredIpPayloadEnd() - offset)
+                {
+                    // UDP length larger than the IP payload: "[BAD UDP LENGTH …]" in tshark (PT1.3 review n8).
+                    Malformed();
+                }
                 else
                 {
-                    Hints |= FrameHints.Truncated;
+                    Hints |= FrameHints.Truncated; // the capture is snap-truncated before the declared IP end
                 }
                 Transport = new TransportInfo
                 {
@@ -582,10 +613,14 @@ internal sealed class FrameParser
             return;
         }
         var doff = (s[offset + 12] >> 4) * 4;
-        if (doff < 20)
+        var bogusDataOffset = doff < 20;
+        var declaredHeaderLen = doff;
+        if (bogusDataOffset)
         {
+            // Bogus header length (data offset < 5): keep the ports and the TCP node over the fixed 20-byte header,
+            // mark Malformed, and do not dissect options or payload (PT1.3 review m4, matches tshark).
             Malformed();
-            return;
+            doff = 20;
         }
         var headerLen = doff;
         if (offset + doff > end)
@@ -615,6 +650,14 @@ internal sealed class FrameParser
         if (Transport.Window == 0)
         {
             Hints |= FrameHints.ZeroWindow;
+        }
+        if (bogusDataOffset)
+        {
+            Transport.BogusDataOffset = true;
+            Transport.DeclaredHeaderLength = declaredHeaderLen;
+            Transport.PayloadLength = 0;
+            Transport.PayloadOffset = offset + 20;
+            return;
         }
         ParseTcpOptions(s, offset + 20, offset + headerLen);
     }

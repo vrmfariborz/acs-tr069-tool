@@ -166,4 +166,19 @@ public class ProtocolTreeTests
             AssertNesting(root, keep);
         }
     }
+
+    // PT1.3 review m2: a 40-byte TCP option area of NOPs is legal and holds 40 options.
+    [Fact]
+    public void Build_FortyTcpNops_ListsAllFortyOptions()
+    {
+        var nops = new byte[40];
+        Array.Fill(nops, (byte)1);
+        var frame = new PacketBuilder { TcpOptions = nops }.WithTcp("SYN").Build();
+
+        var options = Flatten(ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet)).Single(n => n.Text == "Options: (40 bytes)");
+
+        Assert.Equal(40, options.Children.Count);
+        Assert.All(options.Children, c => Assert.Equal("TCP Option - No-Operation (NOP)", c.Text));
+        Assert.Equal(frame.Length, options.Offset + options.Length);
+    }
 }

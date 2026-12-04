@@ -223,7 +223,7 @@ public static class InfoFormatter
             {
                 InformMessage inform => inform.Events.Count == 0
                     ? "Inform"
-                    : $"Inform ({string.Join(", ", inform.Events.Select(e => e.EventCode))})",
+                    : $"Inform ({string.Join(", ", inform.Events.Select(e => HttpSegment.SanitizeText(e.EventCode)))})",
                 null => null,
                 _ => result.Kind is CwmpMessageKind.NotXml or CwmpMessageKind.NotSoap or CwmpMessageKind.Unknown or CwmpMessageKind.Empty
                     ? null

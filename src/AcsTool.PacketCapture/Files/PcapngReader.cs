@@ -155,8 +155,8 @@ public sealed class PcapngReader : ICaptureFileReader
         var length = ReadU32(rawLength);
         ValidateLength(length, ShbMinLength, start);
         // Body after the byte-order magic: version, section length, options, then the trailing length.
-        var rest = new byte[length - 12];
-        if (_src.ReadFully(rest) < rest.Length)
+        var rest = _src.ReadBounded(checked((int)(length - 12)));
+        if (rest.Length < length - 12)
         {
             throw new CaptureFileException("Truncated PCAPNG section header", start);
         }
@@ -305,8 +305,8 @@ public sealed class PcapngReader : ICaptureFileReader
     /// <summary>Reads the block body and trailing length; returns the body (without the trailer).</summary>
     private byte[] ReadBody(uint length, long start)
     {
-        var rest = new byte[length - 8];
-        if (_src.ReadFully(rest) < rest.Length)
+        var rest = _src.ReadBounded(checked((int)(length - 8)));
+        if (rest.Length < length - 8)
         {
             throw new CaptureFileException("Truncated PCAPNG block", start);
         }

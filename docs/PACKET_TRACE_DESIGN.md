@@ -21,7 +21,8 @@ stored as an `ExchangeRecord` (request/response `HttpMessageCapture`, `MessageSu
 inside a `SessionSnapshot` in `InMemorySessionStore`. That answers *"what did the CPE and the ACS say?"*.
 
 Packet Trace adds the **wire layer**: TCP/IP frames captured from selected NICs (and loopback) with libpcap/Npcap through
-**SharpPcap**, decoded with **PacketDotNet**, shown in a Wireshark-like three-pane view, linked to the sessions/exchanges the app
+**SharpPcap**, decoded with a bounded managed parser (PT1.3; PacketDotNet 1.4.8 is not used for decoding — it throws on
+DLT_LOOP and some truncated frames and hangs on a zero-length TCP option — and is used only by `PacketBuilder`), shown in a Wireshark-like three-pane view, linked to the sessions/exchanges the app
 already captured, and exportable to PCAPNG for Wireshark. It answers *"what actually happened on the network?"*: SYN without
 SYN-ACK, RSTs, retransmissions, zero windows, a CPE that sends half a request, an ACS that closes before responding, TLS alerts on
 an HTTPS leg, DNS that never answers.
@@ -131,7 +132,7 @@ src/
 │   Backend/      ICaptureBackend, CaptureDeviceInfo, CaptureBackendStatus, SharpPcapBackend, CaptureOpenException
 │   Files/        PcapReader, PcapngReader, PcapngWriter, PcapWriter, CaptureFileFormat (managed, no native lib)
 │   Model/        CapturedFrame, FrameSummary, ProtocolNode, TcpStreamKey, TcpConversation, WireHttpMessage, FrameLink
-│   Decode/       FrameDecoder (PacketDotNet), ProtocolTreeBuilder, InfoFormatter, TlsRecordSniffer, DnsSummary
+│   Decode/       FrameDecoder (bounded managed parser), ProtocolTreeBuilder, InfoFormatter, TlsRecordSniffer, DnsSummary
 │   Streams/      TcpStreamTracker (ids, flags, analysis) ; TcpReassembler + HttpWireExtractor (PT2)
 │   Correlation/  SessionCorrelator, EndpointIndex
 │   Filters/      CaptureFilterBuilder (BPF from settings), DisplayFilter (managed subset)
@@ -588,8 +589,8 @@ runs against whatever sessions are currently in the store (§6.3 item 6).
 
 | Risk | Mitigation |
 |---|---|
-| SharpPcap/PacketDotNet maintenance cadence (single maintainer; PacketDotNet stable lacks a net10 asset) | Wrap behind `ICaptureBackend` and our own model types; PacketDotNet used only inside `FrameDecoder`/`PacketBuilder`. Pin versions centrally. |
-| PacketDotNet throws on malformed frames | `FrameDecoder` catches per frame → summary `Malformed` + raw bytes; never kills the ingest thread (log 7020 once per stream). |
+| SharpPcap/PacketDotNet maintenance cadence (single maintainer; PacketDotNet stable lacks a net10 asset) | Wrap behind `ICaptureBackend` and our own model types; PacketDotNet used only inside `PacketBuilder` (tests); `FrameDecoder` is a bounded managed parser (PT1.3). Pin versions centrally. |
+| Malformed frames (PacketDotNet throws or hangs on some) | PT1.3 decodes with a bounded managed parser that never throws: summary `Hints.Malformed` + raw bytes; never kills the ingest thread (log 7020 once per stream). |
 | Checksum offload false alarms | Checksum validation off by default; when on, sent-from-this-host frames with bad checksums are labelled "offload?" not "error". |
 | Clock skew between packet and app timestamps (G6) | Tuple-first correlation; time only as a ±2 s window. |
 | Port reuse across sessions | Time-window overlap check; conversation boundaries from SYN/FIN. |

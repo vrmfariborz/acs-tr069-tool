@@ -127,8 +127,8 @@ public sealed class PcapReader : ICaptureFileReader
             throw new CaptureFileException($"Corrupt PCAP record: captured length {included} exceeds {_limits.MaxBlockBytes} bytes", start);
         }
 
-        var data = new byte[included];
-        if (_src.ReadFully(data) < data.Length)
+        var data = _src.ReadBounded(checked((int)included));
+        if (data.Length < included)
         {
             throw new CaptureFileException("Truncated PCAP record data", start);
         }

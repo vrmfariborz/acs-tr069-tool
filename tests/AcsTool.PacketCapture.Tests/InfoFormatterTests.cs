@@ -180,4 +180,85 @@ public class InfoFormatterTests
 
         Assert.EndsWith("[Malformed Packet]", info, StringComparison.Ordinal);
     }
+
+    // PT1.3 review m1: control characters in TLS SNI and CWMP event codes must be replaced like HTTP/DNS strings.
+    [Fact]
+    public void Format_TlsSniWithControlCharacters_IsSanitized()
+    {
+        var hello = Hex("02000000000202000000000108004500008c000100004006f667c0000201c0000202c35001bb00000001000000015018200045080000160303005f0100005b030300000000d14b6489fc94cdee0b8a9fbb2680f7357762b867c30ff84bacef3eab00001ac02bc023c02fc027009e0067009c003cc009c0130033002f000a0100001800000014001200000f6163731b0078610a706c652e636f6d");
+
+        var info = InfoFormatter.Format(hello, LinkKind.Ethernet);
+
+        Assert.Equal("Client Hello (SNI=acs..xa.ple.com)", info);
+    }
+
+    [Fact]
+    public void Build_TlsSniWithControlCharacters_IsSanitized()
+    {
+        var hello = Hex("02000000000202000000000108004500008c000100004006f667c0000201c0000202c35001bb00000001000000015018200045080000160303005f0100005b030300000000d14b6489fc94cdee0b8a9fbb2680f7357762b867c30ff84bacef3eab00001ac02bc023c02fc027009e0067009c003cc009c0130033002f000a0100001800000014001200000f6163731b0078610a706c652e636f6d");
+
+        var texts = ProtocolTreeTests.Texts(ProtocolTreeBuilder.Build(hello, LinkKind.Ethernet));
+
+        Assert.Contains("Server Name: acs..xa.ple.com", texts);
+        Assert.All(texts, t => Assert.DoesNotContain(t, c => char.IsControl(c)));
+    }
+
+    [Fact]
+    public void Format_CwmpEventCodeWithControlCharacters_IsSanitized()
+    {
+        var frame = HttpFrame(Post(InformBody("1 BOOT&#xA;X|M Reboot")));
+
+        var info = InfoFormatter.Format(frame, LinkKind.Ethernet);
+
+        Assert.Equal("POST /acs, Inform (1 BOOT.X, M Reboot)", info);
+        Assert.DoesNotContain(info, c => char.IsControl(c));
+    }
+
+    // PT1.3 review m3: the XML is complete but the HTTP body is not (chunked, final 0-chunk missing / Content-Length larger than
+    // the bytes present). The BodyComplete gate must suppress the CWMP label.
+    [Fact]
+    public void Format_ChunkedInformXmlCompleteButFinalChunkMissing_ShowsHttpOnly()
+    {
+        var body = InformBody("1 BOOT");
+        var bytes = Encoding.UTF8.GetByteCount(body);
+        var complete = $"POST /acs HTTP/1.1\r\nHost: acs\r\nTransfer-Encoding: chunked\r\n\r\n{bytes:x}\r\n{body}\r\n0\r\n\r\n";
+        var missingTerminator = $"POST /acs HTTP/1.1\r\nHost: acs\r\nTransfer-Encoding: chunked\r\n\r\n{bytes:x}\r\n{body}\r\n";
+
+        Assert.Equal("POST /acs, Inform (1 BOOT)", InfoFormatter.Format(HttpFrame(complete), LinkKind.Ethernet));
+        Assert.Equal("POST /acs", InfoFormatter.Format(HttpFrame(missingTerminator), LinkKind.Ethernet));
+    }
+
+    [Fact]
+    public void Format_ContentLengthLargerThanPresentButXmlComplete_ShowsHttpOnly()
+    {
+        var body = InformBody("1 BOOT");
+        var len = Encoding.UTF8.GetByteCount(body);
+        var http = $"POST /acs HTTP/1.1\r\nHost: acs\r\nContent-Type: text/xml\r\nContent-Length: {len + 10}\r\n\r\n{body}";
+
+        Assert.Equal("POST /acs", InfoFormatter.Format(HttpFrame(http), LinkKind.Ethernet));
+    }
+
+    // PT1.3 review m3: 64 KiB CWMP limit. Not reachable through one frame: an IP packet is at most 65,535 bytes (16-bit length
+    // field) and Null (4) + IPv4 (20) + TCP (20) + minimal HTTP headers (~40) leave at most ~65,450 body bytes. This test uses the
+    // largest HTTP body one Null/IPv4 frame can carry and checks it is still labelled (below the limit).
+    [Fact]
+    public void Format_LargestCwmpBodyInOneFrame_IsLabelled()
+    {
+        var httpHeader = "POST / HTTP/1.1\r\nContent-Length: {0}\r\n\r\n";
+        var bodyLen = 65535 - 20 - 20 - 45;
+        bodyLen -= string.Format(System.Globalization.CultureInfo.InvariantCulture, httpHeader, bodyLen).Length - 45;
+        var hh = string.Format(System.Globalization.CultureInfo.InvariantCulture, httpHeader, bodyLen);
+        var baseBody = InformBody("1 BOOT");
+        var decl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        var pad = bodyLen - Encoding.UTF8.GetByteCount(baseBody);
+        var body = decl + "<!--" + new string('x', pad - 7) + "-->" + baseBody[decl.Length..];
+        Assert.Equal(bodyLen, Encoding.UTF8.GetByteCount(body));
+        var frame = new PacketBuilder { Link = LinkKind.Null }.WithTcp("PSH,ACK").WithPayload(Encoding.UTF8.GetBytes(hh + body)).Build();
+        var ipTotal = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(4 + 2));
+
+        Assert.Equal(65535, ipTotal);
+        Assert.Equal(4 + 65535, frame.Length);
+        Assert.True(bodyLen < InfoFormatter.MaxCwmpBodyBytes);
+        Assert.Equal("POST /, Inform (1 BOOT)", InfoFormatter.Format(frame, LinkKind.Null));
+    }
 }

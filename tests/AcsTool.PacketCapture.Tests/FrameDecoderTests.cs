@@ -267,4 +267,71 @@ public class FrameDecoderTests
         Assert.Equal(55, live.TimestampTicksUtc);
         Assert.Equal(TcpFlags.Syn, live.Summary.Flags);
     }
+
+    // PT1.3 review m4: TCP data offset < 5 (bogus header length). tshark still shows "src → dst [SYN] … bogus TCP header length".
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void Summarize_TcpDataOffsetBelowFive_KeepsPortsAndTcpNode(int doff)
+    {
+        var frame = new PacketBuilder().WithTcp("SYN").Build();
+        var tcp = 14 + 20;
+        frame[tcp + 12] = (byte)((frame[tcp + 12] & 0x0F) | (doff << 4));
+
+        var summary = FrameDecoder.Summarize(frame, LinkKind.Ethernet);
+
+        Assert.Equal(TransportKind.Tcp, summary.Transport);
+        Assert.Equal(40000, summary.SrcPort);
+        Assert.Equal(7547, summary.DstPort);
+        Assert.True(summary.Hints.HasFlag(FrameHints.Malformed));
+        Assert.StartsWith("40000 → 7547 [SYN]", InfoFormatter.Format(frame, LinkKind.Ethernet), StringComparison.Ordinal);
+        Assert.EndsWith("[Malformed Packet]", InfoFormatter.Format(frame, LinkKind.Ethernet), StringComparison.Ordinal);
+        var tree = ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet);
+        ProtocolTreeTests.AssertNesting(tree, frame.Length);
+        var tcpNode = ProtocolTreeTests.Flatten(tree).Single(n => n.Text.StartsWith("Transmission Control Protocol", StringComparison.Ordinal));
+        Assert.Equal(tcp, tcpNode.Offset);
+        Assert.Contains(tcpNode.Children, c => c.Text.StartsWith($"Header Length: {doff * 4} bytes ({doff}) [bogus, must be at least 20], Flags:", StringComparison.Ordinal));
+        Assert.Equal(20, tcpNode.Length);
+    }
+
+    // PT1.3 review n8: UDP length larger than the IP payload is "[BAD UDP LENGTH …]" / Malformed in tshark 4.4.19; a snap-truncated
+    // frame whose UDP length fits the declared IP payload is only "Packet size limited during capture".
+    [Theory]
+    [InlineData(false, 109, FrameHints.Malformed)]
+    [InlineData(false, 400, FrameHints.Malformed)]
+    [InlineData(true, 109, FrameHints.Malformed)]
+    [InlineData(true, 400, FrameHints.Malformed)]
+    public void Summarize_UdpLengthExceedsIpPayload_IsMalformed(bool v6, int udpLen, FrameHints expected)
+    {
+        var b = new PacketBuilder { Transport = Transport.Udp }.WithPayload(new byte[100]);
+        if (v6)
+        {
+            b.IPv6Addresses();
+        }
+        var frame = b.Build();
+        var udp = 14 + (v6 ? 40 : 20);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(udp + 4), (ushort)udpLen);
+
+        var summary = FrameDecoder.Summarize(frame, LinkKind.Ethernet);
+
+        Assert.Equal(expected, summary.Hints & (FrameHints.Malformed | FrameHints.Truncated));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Summarize_SnapTruncatedUdp_IsTruncatedNotMalformed(bool v6)
+    {
+        var b = new PacketBuilder { Transport = Transport.Udp }.WithPayload(new byte[100]);
+        if (v6)
+        {
+            b.IPv6Addresses();
+        }
+        var frame = b.Build()[..(14 + (v6 ? 40 : 20) + 8 + 50)];
+
+        var summary = FrameDecoder.Summarize(frame, LinkKind.Ethernet);
+
+        Assert.Equal(FrameHints.Truncated, summary.Hints & (FrameHints.Malformed | FrameHints.Truncated));
+    }
 }

@@ -310,3 +310,18 @@ every later comment is dropped), r1-n7 (`PcapngWriter` constructor guards the st
 - **Malformed:** never throws; `Hints.Malformed` for truncated link/IP/transport headers, bad IHL/version/data offset, bad
   option lengths; the Info column appends ` [Malformed Packet]`. Tests: 10,000 random frames × all link kinds and 5,000
   mutated fixture frames × all link kinds, trees checked for nesting/overlap.
+- **Review fixes (ReviewerBot PT1.3 @ `d1ad1f6`):**
+  - M1: chunk sizes are parsed as `uint` (8 hex digits can exceed `int.MaxValue`) and the chunk bounds check uses
+    `(long)pos + size + 2 > body.Length`. Sizes 7FFFFFFC–FFFFFFFF no longer throw from `InfoFormatter`/`ProtocolTreeBuilder`.
+  - m1: TLS SNI uses `HttpSegment.Latin1` and CWMP event codes `HttpSegment.SanitizeText` (control/non-ASCII → '.').
+  - m2: up to 40 TCP options are stored (40 NOPs in the 40-byte option area).
+  - m4: TCP data offset < 5: the fixed 20-byte header is shown as a TCP node with the ports; the Header Length row shows the bogus
+    value ("[bogus, must be at least 20]"); options and payload are not dissected; `Malformed` is set (as tshark).
+  - n7: `ByteSource.ReadBounded` allocates at most the remaining length for seekable streams, otherwise grows from 64 KiB. A
+    24-byte pcapng / 40-byte pcap claiming a 256 MiB block no longer allocates 256 MiB (was ~268 MB allocated, now < 4 MiB).
+  - n8: UDP length > declared IP payload → `Malformed` (tshark "[BAD UDP LENGTH n > IP PAYLOAD LENGTH]"); a snap-truncated capture
+    whose UDP length fits the declared IP payload stays `Truncated`.
+  - TesterBot info: Raw frames whose version nibble is neither 4 nor 6 → `Malformed` (tshark "Raw packet data [Malformed
+    Packet]"); `LinkKind.Other` (unsupported link types) is not flagged.
+  - 64 KiB CWMP limit: one IP packet is at most 65,535 bytes, so a 65,536-byte HTTP body cannot arrive in one frame; the test uses
+    the largest body one frame can carry.
