@@ -8,9 +8,7 @@
 | Baseline | `main` @ `479639b` |
 | Target framework | net10.0 (App net10.0-windows) |
 | Status | **Approved 2026-11-05** — Fariborz: "Its approved skip the M5 and build proxy-tab packet plan." All decisions D1–D16 locked (design §14). **D1 overridden: PT starts now on current `main`; M5 (TLS) is deferred** and will rebase onto PT later. |
-| Revision | **r3 (2026-11-05):** decisions locked; "after M5" dependencies removed; M5 follow-ups listed in §"M5 rebase notes".<br>**r4 (2026-12-04):** PT1.3 onward checked against the PT1.1 code on `main` @ `720d676` and the PT1.2 code on
-`feat/packet-trace-pt1.2` @ `2f977fd` (see "Changelog" at the end). PT1.2 notes from that branch are included here so they are
-not lost if this docs branch merges first.<br>**r2 (2026-11-05):** Proxy-tab integration promoted into the MVP (Fariborz: "Inform arrives → see the session and its packets in Proxy"). PT1 re-ordered around that story; the standalone Packet Trace tab is now secondary and off the critical path. |
+| Revision | **r3 (2026-11-05):** decisions locked; "after M5" dependencies removed; M5 follow-ups listed in §"M5 rebase notes".<br>**r5 (2026-12-04):** ReviewerBot follow-up on `docs/installer-plan` @ `8539da5` (n1, n5, n6). Baselines retargeted to `main` after PT1.2 (`10f89c6`). See Changelog.<br>**r4 (2026-12-04):** PT1.3 onward checked against the PT1.1 and PT1.2 code (PT1.2 is on `main` @ `10f89c6`, originally reviewed on `feat/packet-trace-pt1.2` @ `2f977fd`). See Changelog.<br>**r2 (2026-11-05):** Proxy-tab integration promoted into the MVP (Fariborz: "Inform arrives → see the session and its packets in Proxy"). PT1 re-ordered around that story; the standalone Packet Trace tab is now secondary and off the critical path. |
 
 Sizes: **S** ≤ ½ day · **M** 1–2 days · **L** 3–5 days (one developer). Task IDs use the prefix `PT` so they cannot collide with
 PLAN `Tn.x` or `M5-` IDs. "Files" lists the main files; **(new)** marks new files. Event ids for logging: **7000–7099**.
@@ -152,7 +150,7 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
 - **Acceptance:** Round-trip write→read preserves frames, 100 ns timestamps, interface ids, link types, comments; µs/ns and
   both endiannesses read; unknown block skipped; truncated last block reported with earlier frames returned; optional
   `capinfos`/`tshark` validation when on PATH.
-- **Landed (on `feat/packet-trace-pt1.2`, not merged yet):** writer and reader both, so nothing moves to PT1b. `PcapngWriter` (SHB with `shb_userappl`/`shb_os`,
+- **Landed (merged to `main` at `10f89c6`, from `feat/packet-trace-pt1.2` @ `2f977fd`):** writer and reader both, so nothing moves to PT1b. `PcapngWriter` (SHB with `shb_userappl`/`shb_os`,
   one IDB per interface with `if_name`/`if_description`/`if_filter`/`if_tsresol`=7, EPB + `opt_comment`), `PcapWriter` (ns default, µs
   option), `PcapReader` (µs/ns, LE/BE), `PcapngReader` (multi-section, IDB options incl. `if_tsoffset`, EPB/SPB/OPB, unknown blocks
   skipped, comments), `CaptureFileReader.ReadAll` with the D8 budget, and `CaptureFileException` with block offset. Fixtures from
@@ -169,7 +167,7 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   `\n` join, PT1.13). Still open: a `tcpdump` ns fixture. Details in `IMPLEMENTATION_NOTES.md`.
 
 ### PT1.3 Frame decoder + protocol tree — M
-- **Description:** `FrameDecoder.Summarize` → `FrameSummary` (PacketDotNet; Ethernet/Null/Loop/Raw/LinuxSll/LinuxSll2; IPv4/IPv6/
+- **Description:** `FrameDecoder.Summarize` → `FrameSummary` (bounded managed parser, not PacketDotNet — see Landed; Ethernet/Null/Loop/Raw/LinuxSll/LinuxSll2; IPv4/IPv6/
   TCP/UDP/ICMP; malformed → `Hints.Malformed`, no throw). `ProtocolTreeBuilder.Build` → `ProtocolNode` tree with byte ranges
   (Ethernet, IP, TCP incl. options, UDP, ICMP, DNS summary, TLS record header + handshake type + ClientHello SNI, HTTP first line +
   complete headers in segment). `InfoFormatter` (Wireshark-like Info, plus `Inform (1 BOOT)` when the segment holds a complete
@@ -187,7 +185,9 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
     values 12 and 14). `LinkKind` lives in `Backend/LinkKind.cs` (not `Model/`). Reuse these; don't add a second DLT table.
   - Timestamps: keep ticks as delivered (`CaptureTimestamps.ToTicksUtc` already converts file units). Frames with
     `HasTimestamp == false` (PCAPNG SPB) must keep that flag through `CapturedFrame` so PT1.8/PT2 can skip them for time matching.
-  - Fixtures: the decoder tests can reuse `tests/fixtures/pcap/` (synthetic, scapy and `ws-*` files) as real-world frame sources.
+  - Fixtures: the decoder tests can reuse `tests/fixtures/pcap/`. The struct-packed synthetic files (`us-*.pcap`, `ns-*.pcap`,
+    `multi-section.pcapng`, `golden-writer.*`) are patterned dummy bytes, not real-world frames. Only the scapy and `ws-*`
+    files hold real Ethernet/IP/TCP frames.
 - **Landed (on `feat/packet-trace-pt1.3`, not merged yet):** `FrameDecoder.Summarize(ReadOnlySpan<byte>, LinkKind)` (+ overloads for
   `RawFrame` and `CaptureFileFrame`) → `Model.FrameSummary` (design §6.1; `StreamId` = −1 and `Direction` = Unknown until PT1.4;
   hints `Malformed`, `Rst`, `ZeroWindow`, `Fragmented`, `Truncated`). `ProtocolTreeBuilder.Build(frame, link, TcpRelativeBases?)` →
@@ -263,6 +263,9 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   - TLS leg (synthetic TLS records): `Basis = ByTime`.
   - Unlinked connection to 7547 (SYN only) appears in `UnlinkedCwmpConversations`.
   - Port reuse, store eviction and two-session (sim + proxy) links as r1; `SessionFeedPump` still receives every change.
+- **Refinement (r4):** frames with `HasTimestamp == false` (PCAPNG Simple Packet Blocks; time reported as the Unix epoch)
+  must be skipped for time-window fallback matching — match them by other means or leave them unlinked, and never treat the
+  epoch time as real. PT1.3 already requires the flag to be carried on `CapturedFrame`. The same rule is in the PT2 note below.
 
 ### PT1.9 Shared packet pane: view models + WPF controls — L
 - **Description:** UI-free `PacketPaneViewModel` (any frame set → rows; selection; tree/hex built off-UI and cached),
@@ -526,8 +529,14 @@ D14 no TLS decryption on Windows.
 
 ## Changelog
 
+- **r5 (2026-12-04, PlannerBot, branch `docs/installer-plan-fixes`):** follow-up to ReviewerBot's review of
+  `docs/installer-plan` @ `8539da5`.
+  - **n1:** baselines retargeted to `main` after PT1.2 merged at `10f89c6` (revision header and the PT1.2 "Landed" line).
+  - **n5:** PT1.3 fixtures note now says the synthetic `tests/fixtures/pcap/` files are patterned dummy bytes; only scapy
+    and `ws-*` hold real Ethernet/IP/TCP frames.
+  - **n6:** PT1.8 has an r4 `HasTimestamp` bullet (skip SPB frames for time-window matching).
 - **r4 (2026-12-04, PlannerBot, branch `docs/installer-plan`):** checked PT1.3 onward against PT1.1 (`main` @ `720d676`) and
-  PT1.2 (`feat/packet-trace-pt1.2` @ `2f977fd`).
+  PT1.2 (`feat/packet-trace-pt1.2` @ `2f977fd`; since merged to `main` at `10f89c6`).
   - PT1.2: included the "Landed" and "Review fixes" notes written on the PT1.2 branch (writer/reader list, M1/M2, m1–m3, n2–n7,
     deferred n1/n8).
   - PT1.2 fixtures — **TesterBot note (2026-12-04, PT1.2 re-pass @ `2f977fd`, Info):** there is no in-tree generator for the

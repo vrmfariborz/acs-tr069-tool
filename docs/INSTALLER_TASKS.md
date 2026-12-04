@@ -5,7 +5,8 @@
 | Document | `docs/INSTALLER_TASKS.md` |
 | Author | PlannerBot (for CoderBot → ReviewerBot / TesterBot) |
 | Date | 2026-12-04 |
-| Baseline | `main` @ `720d676` (PT1.1 merged). PT1.2 is on `feat/packet-trace-pt1.2` @ `2f977fd` (about to merge). |
+| Baseline | `main` @ `e276c8a` (PT1.2 merged at `10f89c6`; this document merged in `2f557ad`). |
+| Revision | **r2 (2026-12-04):** ReviewerBot follow-up on `docs/installer-plan` @ `8539da5` (m1, n1–n4). See Changelog. |
 | Slot | **After the packet-trace feature is complete** (PT1 and whatever of PT2/PT3 is in scope then). Nothing here blocks packet-trace work; INS-T01 (Npcap status) can be done earlier if convenient. |
 | Deliverable | `AcsTool-Setup-<version>-win-x64.exe` (Inno Setup) on **GitHub Releases**, plus a portable `.zip` of the same publish folder and a `SHA256SUMS.txt`. |
 | Scope | Installer script, versioning from the git tag, publish settings, Npcap detection + guidance page (installer and in-app), optional firewall rule, signing hook behind a flag, GitHub Actions release workflow, installer smoke test in CI, docs. |
@@ -16,7 +17,7 @@ PLAN `Tn.x`, `M5-` or `PT` IDs. **(new)** marks new files. Decisions are **INS-D
 
 ---
 
-## 1. What exists today (grounding, `main` @ `720d676`)
+## 1. What exists today (grounding, checked at `720d676`; still true on `main` after PT1.2 @ `10f89c6`)
 
 | Area | Fact | Consequence for the installer |
 |---|---|---|
@@ -71,8 +72,9 @@ LZMA2/solid, so the download is much smaller than the folder (exact size recorde
   3. `FileExists(ExpandConstant('{sys}\Npcap\wpcap.dll'))` (`C:\Windows\System32\Npcap\wpcap.dll`).
   Report *installed* if any of 1–3 is true; log which signals matched (`/LOG=`). Do **not** load `wpcap.dll` from setup.
 - **Guidance page (only shown when not detected):** explains that packet capture is optional, that the rest of AcsTool (proxy,
-  simulator) works without it, that Npcap is a separate free download from <https://npcap.com>, and shows the **recommended Npcap
-  installer options** from design §5.4: defaults, **"Restrict Npcap driver's access to Administrators only" unchecked**;
+  simulator) works without it, that Npcap is a separate free download from <https://npcap.com>, and that the **free Npcap
+  licence allows use on up to 5 systems** (organisations that need more must buy Npcap OEM; this does not change "never bundle").
+  Shows the **recommended Npcap installer options** from design §5.4: defaults, **"Restrict Npcap driver's access to Administrators only" unchecked**;
   "Install Npcap in WinPcap API-compatible Mode": design §5.4 says "either way"; the guidance suggests **checked** (INS-Q5); loopback capture is built in on current Npcap.
   Buttons/links: *Open npcap.com* and *Copy link*. The page never downloads or runs anything.
 - **In-app runtime check:** reuse `ICaptureBackend.Probe()` (PT0.2/PT1.1) and the PT1.10 banner/chip `npcap-missing`. INS-T06 adds a
@@ -194,7 +196,8 @@ Estimate: **≈ 6–9 d** total (most tasks S).
   pass them to `dotnet publish` and to ISCC (`/DAppVersion=…`, `/DAppNumericVersion=…`). Non-tag builds: `0.0.0-dev+<sha>`.
   `Directory.Build.props` `<Version>0.1.0</Version>` stays the fallback for local builds.
 - **Files:** `tools/Get-ReleaseVersion.ps1` (new), `publish.ps1`, `installer/AcsTool.iss` (INS-T05).
-- **Acceptance:** `v1.2.3` → exe ProductVersion `1.2.3+<sha>`, setup `AcsTool-Setup-1.2.3-win-x64.exe`, ARP version `1.2.3`;
+- **Acceptance:** `v1.2.3` → FileVersion `1.2.3` (numeric; Windows FileVersion cannot hold a suffix), ProductVersion /
+  InformationalVersion `1.2.3+<sha>`, setup `AcsTool-Setup-1.2.3-win-x64.exe`, ARP `DisplayVersion` `1.2.3`;
   `v1.2.3-rc.1` → pre-release GitHub Release; invalid tag (e.g. `v1.2`) fails the workflow with a clear message.
 - **Tests:** Pester not required; a small table of cases run in the workflow (`workflow_dispatch` with a version input) and checked in the log.
 - **Deps:** none.
@@ -253,13 +256,16 @@ Estimate: **≈ 6–9 d** total (most tasks S).
 - **Goal:** Pushing a tag `v*` produces a GitHub Release with the setup, the portable zip and checksums.
 - **Description:** `.github/workflows/release.yml` (new):
   - Triggers: `push: tags: ['v*']`, `workflow_dispatch` (inputs: `version`, `prerelease`).
-  - `permissions: contents: write` (only for the release job).
+  - `permissions: contents: write` (always) and `id-token: write` (needed if Artifact Signing uses OIDC).
   - Job `test` (optional reuse): could call `ci.yml` via `workflow_call`; simpler: run `./build.ps1 -NoCoverage` in the Windows job and `./build.sh` in a Linux job like CI.
   - Job `windows` (`windows-latest`): checkout (fetch-depth 0 for tags) → setup-dotnet (`global-json-file: global.json`) →
     `tools/Get-ReleaseVersion.ps1` → `./build.ps1 -NoCoverage` → `./publish.ps1 -Version <v>` → `--smoke-exit` →
-    `& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=… /DAppNumericVersion=… /DPublishDir=…\out\win-x64 installer\AcsTool.iss` →
-    portable zip `AcsTool-<v>-win-x64-portable.zip` (`Compress-Archive`) → signing hook (INS-T09, skipped when `vars.SIGNING_PROVIDER` is `none`/unset) →
-    `SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256`) → installer smoke test (INS-T10) → upload workflow artifacts →
+    **sign the published binaries** (INS-T09; skipped when `vars.SIGNING_PROVIDER` is `none`/unset) →
+    `& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=… /DAppNumericVersion=… /DPublishDir=…\out\win-x64 installer\AcsTool.iss`
+    (setup is compiled from that already-signed folder) →
+    portable zip `AcsTool-<v>-win-x64-portable.zip` (`Compress-Archive` of the same signed folder) →
+    **sign the setup `.exe`** (INS-T09; same skip rule) →
+    `SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256`, after all signing) → installer smoke test (INS-T10) → upload workflow artifacts →
     `gh release create <tag> --verify-tag --generate-notes [--prerelease] <files>` (gh is preinstalled; uses `GITHUB_TOKEN`).
   - Release notes: generated notes + a fixed footer: unsigned warning + how to run past SmartScreen, SHA-256 pointer, Npcap note
     ("packet capture needs Npcap from https://npcap.com; not included").
@@ -273,11 +279,17 @@ Estimate: **≈ 6–9 d** total (most tasks S).
 
 ### INS-T09 Signing hook behind a flag — S
 - **Goal:** Prepare signing without requiring credentials now.
-- **Description:** In `release.yml`, after the setup is built: if `vars.SIGNING_PROVIDER == 'artifact-signing'` use
-  `azure/artifact-signing-action` (needs `AZURE_CLIENT_ID/TENANT_ID/SUBSCRIPTION_ID` via OIDC or secrets, endpoint, account and
-  profile names); if `signtool` use a base64 PFX secret + password with `signtool sign /fd SHA256 /tr <timestamp> /td SHA256`;
-  if `signpath` use `signpath/github-action-submit-signing-request`. Sign **both** `AcsTool.exe` (before packing it into setup) and
-  the setup `.exe`. Checksums are computed **after** signing. Default (`none`): log "unsigned build" and continue.
+- **Description:** Two signing points in `release.yml`, both skipped when `vars.SIGNING_PROVIDER` is `none`/unset (log
+  "unsigned build" and continue). Order (must not be reversed — otherwise the setup and the portable zip would contain an
+  unsigned `AcsTool.exe`):
+  1. After publish (and `--smoke-exit`), sign the published binaries (`AcsTool.exe` and any other shipped exes/dlls that should be signed).
+  2. Build the setup and the portable zip **from that signed folder**.
+  3. Sign the setup `.exe`.
+  4. Compute checksums (always after the last signature).
+  Providers: if `vars.SIGNING_PROVIDER == 'artifact-signing'` use `azure/artifact-signing-action` (needs
+  `AZURE_CLIENT_ID`/`TENANT_ID`/`SUBSCRIPTION_ID` via OIDC or secrets, endpoint, account and profile names; the job must have
+  `id-token: write` when using OIDC); if `signtool` use a base64 PFX secret + password with
+  `signtool sign /fd SHA256 /tr <timestamp> /td SHA256`; if `signpath` use `signpath/github-action-submit-signing-request`.
 - **Files:** `.github/workflows/release.yml`.
 - **Acceptance:** With no variables set the workflow succeeds and logs "unsigned build". A misconfigured provider (variable set,
   secret missing) fails clearly instead of silently producing an unsigned release.
@@ -289,8 +301,9 @@ Estimate: **≈ 6–9 d** total (most tasks S).
 - **Goal:** Every release build proves install → launch → upgrade → uninstall works silently.
 - **Description:** `tools/Test-Installer.ps1` (new), run on `windows-latest` after the setup is built:
   1. `AcsTool-Setup-<v>-win-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /LOG=install.log` → exit 0.
-  2. Assert `{localappdata}\Programs\AcsTool\AcsTool.exe` exists; file version == release version; Start-menu shortcut exists;
-     ARP entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` has the right `DisplayVersion`.
+  2. Assert `{localappdata}\Programs\AcsTool\AcsTool.exe` exists; Start-menu shortcut exists; ARP entry
+     `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1` has `DisplayVersion` `1.2.3`. Check both version
+     fields on the installed exe, as T04 specifies: **FileVersion** `1.2.3` and **ProductVersion** / InformationalVersion `1.2.3+<sha>`.
   3. Launch installed `AcsTool.exe --smoke-exit` → exit 0 (also proves the publish is complete).
   4. Npcap: runner has no Npcap → `install.log` contains the "Npcap not detected" line.
   5. Upgrade: run the same setup again silently → still one ARP entry, exit 0.
@@ -304,8 +317,11 @@ Estimate: **≈ 6–9 d** total (most tasks S).
 ### INS-T11 Docs — S
 - **Goal:** Users can download, verify and install; know about Npcap and SmartScreen.
 - **Description:** README "Install on Windows" (download from Releases, SmartScreen *More info → Run anyway* for unsigned builds,
-  verify SHA-256 with `Get-FileHash`, Npcap optional from npcap.com with recommended options); user guide `getting-started.md` and
-  `troubleshooting.md` (Npcap not detected / installed but not loadable, firewall prompt); `docs/IMPLEMENTATION_NOTES.md` § Installer.
+  verify SHA-256 with `Get-FileHash`, Npcap optional from npcap.com with recommended options, and a note that the **free Npcap
+  licence allows use on up to 5 systems**). User guide `getting-started.md` and `troubleshooting.md` (Npcap not detected /
+  installed but not loadable, firewall prompt); `docs/IMPLEMENTATION_NOTES.md` § Installer. **T11 replaces the current
+  "publish a folder" steps** in `docs/user-guide/getting-started.md` §4 with download-the-setup instructions (the publish
+  script stays documented for developers).
 - **Files:** `README.md`, `docs/user-guide/getting-started.md`, `docs/user-guide/troubleshooting.md`, `docs/IMPLEMENTATION_NOTES.md`.
 - **Acceptance:** ReviewerBot doc review; instructions match the built setup (names, switches).
 - **Deps:** INS-T05, INS-T08.
@@ -349,3 +365,17 @@ Estimate: **≈ 6–9 d** total (most tasks S).
 | Inno version drift on runners | Use only Inno 6 features; log `ISCC` version in the workflow. |
 | Self-contained size | LZMA2/solid compression; measure in INS-T03. |
 | Per-user install + firewall rule needs elevation | Task disabled/annotated when not elevated; Windows' own prompt remains. |
+
+---
+
+## Changelog
+
+- **r2 (2026-12-04, PlannerBot, branch `docs/installer-plan-fixes`):** follow-up to ReviewerBot's review of
+  `docs/installer-plan` @ `8539da5` (OK TO MERGE; one Minor and nits).
+  - **m1:** T08/T09 signing order is now publish → sign published binaries → build setup and zip from that signed folder →
+    sign the setup `.exe` → checksums. The release job also gets `id-token: write` for Artifact Signing OIDC.
+  - **n1:** baseline retargeted to `main` @ `e276c8a`, with PT1.2 merged at `10f89c6`.
+  - **n2:** T04 states FileVersion `1.2.3` and ProductVersion `1.2.3+<sha>`; T10 asserts both, plus ARP `DisplayVersion`.
+  - **n3:** this document is linked from the root README and the user-guide index; T11 notes that it replaces the
+    getting-started "publish a folder" steps.
+  - **n4:** INS-D3 guidance page and T11 mention Npcap's free 5-system cap (the licence bullet already had it).

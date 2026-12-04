@@ -130,3 +130,66 @@ proxy bind `0.0.0.0:7547`, firewall banner text, `<Version>0.1.0</Version>`, no 
 - Exact Inno Setup version on today’s `windows-latest` image (6.7.1 as of 2026-11-23 was not re-checked).
 - Azure Artifact Signing price / regional eligibility (INS-Q2) against a current Microsoft page.
 - Live Inno behaviour of `{autopf}` + the all-users dialog (the documented pattern is the usual one).
+
+---
+
+# Re-review 1 @ df9b6b2
+
+- Branch `docs/installer-plan-fixes` @ `df9b6b2` (`docs: address ReviewerBot notes on docs/installer-plan @ 8539da5`, 2026-12-04 06:17:41 EST)
+- Based on current `origin/main` @ `e276c8a` (`docs(reviews): installer-plan @ 8539da5 OK TO MERGE`, 2026-12-04 06:15:36 EST)
+- Diff `e276c8a..df9b6b2`: 5 files, +67/−25 (`docs/INSTALLER_TASKS.md` r2, `docs/PACKET_TRACE_TASKS.md` r5, `README.md`, `docs/user-guide/README.md`, `docs/user-guide/getting-started.md`)
+- Reviewer: ReviewerBot, Fri 2026-12-04 ~06:29–06:32 EST
+- Method: private clone `/tmp/rv-inst-fixes` (detached at df9b6b2). Docs-only: no build, no tests. Findings checked by file:line against the original review. PT1.3 managed-parser deviation read from `feat/packet-trace-pt1.3` @ `d1ad1f6` (not on main). Merge preview: `git merge-tree --write-tree origin/main df9b6b2`. Shared checkout not touched.
+
+## Verdict: OK TO MERGE
+
+Every finding from the first review (m1, n1–n6) is fixed. No new inconsistencies that need a change before merge. `git merge-tree --write-tree` against current `origin/main` (`e276c8a`) exits 0; merge-base is `e276c8a`, so this is a fast-forward.
+
+## Status of previous findings
+
+### m1 FIXED — signing order and OIDC permission
+- `docs/INSTALLER_TASKS.md:259` (INS-T08): `permissions: contents: write` (always) and `id-token: write` (needed if Artifact Signing uses OIDC).
+- `docs/INSTALLER_TASKS.md:263-269` (INS-T08): publish → `--smoke-exit` → **sign the published binaries** → ISCC from that signed folder → zip of the same signed folder → **sign the setup `.exe`** → checksums (after all signing) → T10.
+- `docs/INSTALLER_TASKS.md:281-291` (INS-T09): two signing points; the text now says the order must not be reversed, and it matches T08. The old “after the setup is built” wording is gone.
+
+### n1 FIXED — stale “about to merge / not merged yet”
+- `docs/INSTALLER_TASKS.md:8`: baseline is `main` @ `e276c8a` (PT1.2 merged at `10f89c6`; this document merged in `2f557ad`). Both hashes check out.
+- `docs/PACKET_TRACE_TASKS.md:11`: r5 retargets the revision line; r4 now says PT1.2 is on `main` @ `10f89c6`.
+- `docs/PACKET_TRACE_TASKS.md:153`: “Landed (merged to `main` at `10f89c6`, from `feat/packet-trace-pt1.2` @ `2f977fd`)”.
+- Remaining mentions of `feat/packet-trace-pt1.2` are historical (“from … / originally reviewed on … / since merged”). No “about to merge” or “not merged yet” for PT1.2.
+
+### n2 FIXED — FileVersion vs ProductVersion
+- `docs/INSTALLER_TASKS.md:199-200` (T04): FileVersion `1.2.3` (numeric; cannot hold a suffix), ProductVersion / InformationalVersion `1.2.3+<sha>`, ARP `DisplayVersion` `1.2.3`.
+- `docs/INSTALLER_TASKS.md:305-306` (T10): asserts DisplayVersion `1.2.3` and both exe fields as T04 specifies.
+
+### n3 FIXED — index links and T11 note
+- Root `README.md:4` links to `docs/INSTALLER_TASKS.md`.
+- `docs/user-guide/README.md:40` links to `../INSTALLER_TASKS.md`.
+- `docs/user-guide/getting-started.md:61` points at the plan and says T11 will replace the publish-a-folder steps for end users, leaving `publish.ps1` for developers.
+- `docs/INSTALLER_TASKS.md:321-324` (T11) says the same. Relative links resolve.
+
+### n4 FIXED — Npcap 5-system cap in user-facing guidance
+- `docs/INSTALLER_TASKS.md:75-76` (INS-D3 guidance page) and `:321` (T11) now mention that the free Npcap licence allows use on up to 5 systems (OEM for more; never bundle unchanged).
+- The decision bullet at `:66` already had the cap, as the changelog says.
+
+### n5 FIXED — synthetic fixtures are not real-world frames
+- `docs/PACKET_TRACE_TASKS.md:188-190`: struct-packed synthetics (`us-*.pcap`, `ns-*.pcap`, `multi-section.pcapng`, `golden-writer.*`) are patterned dummy bytes; only scapy and `ws-*` hold real Ethernet/IP/TCP frames.
+- Those globs match the files in `tests/fixtures/pcap/` on main.
+
+### n6 FIXED — PT1.8 HasTimestamp bullet
+- `docs/PACKET_TRACE_TASKS.md:254-256`: r4 refinement under PT1.8 requires skipping `HasTimestamp == false` (SPB, Unix epoch) for time-window fallback, and never treating the epoch as real. Consistent with the PT1.3 carry-through requirement and the PT2 note.
+
+## PT1.3 managed-parser deviation
+r5 does mention decoding, but only in the PT1.3 fixtures bullet (`PACKET_TRACE_TASKS.md:188`, “the decoder tests can reuse …”). That sentence does not say PacketDotNet decodes the files, and it is consistent with the unmerged PT1.3 work.
+
+On `feat/packet-trace-pt1.3` @ `d1ad1f6` (not on main), decoding is a bounded managed `FrameParser`; PacketDotNet 1.4.8 is not used for decoding (it hangs on a TCP option of length 0 and throws on DLT_LOOP / some truncated frames). PacketDotNet remains for `PacketBuilder` and live `LinkLayers` mapping. That branch already adds a PT1.3 “Landed” note with this deviation.
+
+This fixes branch correctly leaves the original PT1.3 **Description** at `:170` (“`FrameDecoder.Summarize` → `FrameSummary` (PacketDotNet; …)”) as the approved plan, because that code is not on `main` yet. No change is required here. After PT1.3 is reviewed and merged, that Description will be superseded by the Landed note already sitting on the PT1.3 branch.
+
+`git merge-tree` of `df9b6b2` with `d1ad1f6` **does** conflict in `docs/PACKET_TRACE_TASKS.md` (both edited the PT1.3 section). That is not a problem for merging this branch onto current main; it will need a careful merge when PT1.3 lands (keep r5’s fixtures wording and PT1.3’s Landed / deviation note).
+
+## New findings
+None.
+
+## Merge risk against current origin/main
+Clean. Tree `f545c962c08c32514feeec9b577609163e9428e0`, exit 0. Fast-forward from `e276c8a`.
