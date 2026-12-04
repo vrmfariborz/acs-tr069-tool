@@ -155,8 +155,8 @@ public sealed class PcapngReader : ICaptureFileReader
         var length = ReadU32(rawLength);
         ValidateLength(length, ShbMinLength, start);
         // Body after the byte-order magic: version, section length, options, then the trailing length.
-        var rest = new byte[length - 12];
-        if (_src.ReadFully(rest) < rest.Length)
+        var rest = _src.ReadBounded(checked((int)(length - 12)));
+        if (rest.Length < length - 12)
         {
             throw new CaptureFileException("Truncated PCAPNG section header", start);
         }
@@ -305,8 +305,8 @@ public sealed class PcapngReader : ICaptureFileReader
     /// <summary>Reads the block body and trailing length; returns the body (without the trailer).</summary>
     private byte[] ReadBody(uint length, long start)
     {
-        var rest = new byte[length - 8];
-        if (_src.ReadFully(rest) < rest.Length)
+        var rest = _src.ReadBounded(checked((int)(length - 8)));
+        if (rest.Length < length - 8)
         {
             throw new CaptureFileException("Truncated PCAPNG block", start);
         }
@@ -393,8 +393,8 @@ public sealed class PcapngReader : ICaptureFileReader
     /// <summary>
     /// Collects the <c>opt_comment</c> values of one block. A comment is kept only if the block has fewer than
     /// <see cref="CaptureReadLimits.MaxCommentsPerBlock"/> kept comments and adding its UTF-8 bytes stays within
-    /// <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>; otherwise it is ignored (not an error) and later, smaller comments
-    /// can still be kept. Nothing is allocated for ignored comments, so a block of millions of comments costs only the option walk.
+    /// <see cref="CaptureReadLimits.MaxCommentBytesPerBlock"/>; otherwise it is ignored (not an error). A later, smaller comment can still be
+    /// kept when only the byte cap was hit, but once the count cap is reached every later comment is dropped. Nothing is allocated for ignored comments, so a block of millions of comments costs only the option walk.
     /// </summary>
     private sealed class CommentCollector(CaptureReadLimits limits)
     {

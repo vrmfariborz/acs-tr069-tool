@@ -218,6 +218,18 @@ public partial class FileFormatTests
         Assert.Equal(0, new CaptureReadLimits(MaxCommentsPerBlock: 0).MaxCommentsPerBlock); // 0 = drop comments
     }
 
+    // ------------------------------------------------------------------ PT1.2 re-review r1-n2: MaxBlockBytes has an upper bound
+
+    [Fact]
+    public void CaptureReadLimits_MaxBlockBytes_HasUpperBound()
+    {
+        Assert.Equal(256 * 1024 * 1024, CaptureReadLimits.MaxBlockBytesLimit);
+        Assert.Equal(CaptureReadLimits.MaxBlockBytesLimit, new CaptureReadLimits(MaxBlockBytes: CaptureReadLimits.MaxBlockBytesLimit).MaxBlockBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureReadLimits(MaxBlockBytes: CaptureReadLimits.MaxBlockBytesLimit + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureReadLimits(MaxBlockBytes: int.MaxValue));
+        Assert.Throws<ArgumentOutOfRangeException>(() => CaptureReadLimits.Default with { MaxBlockBytes = int.MaxValue });
+    }
+
     // ------------------------------------------------------------------ m1: writers reject oversized frames
 
     [Fact]
@@ -495,6 +507,38 @@ public partial class FileFormatTests
         Assert.False(c.Disposed);
     }
 
+    // ------------------------------------------------------------------ PT1.2 re-review r1-n7: PcapngWriter constructor guards Dispose
+
+    private sealed class WriteAndDisposeFailingStream : MemoryStream
+    {
+        public bool DisposeAttempted { get; private set; }
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("write failed");
+
+        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("write failed");
+
+        protected override void Dispose(bool disposing)
+        {
+            DisposeAttempted = true;
+            base.Dispose(disposing);
+            throw new IOException("dispose failed");
+        }
+    }
+
+    [Fact]
+    public void Writers_HeaderWriteFailure_KeepsOriginalError_WhenDisposeThrows()
+    {
+        var a = new WriteAndDisposeFailingStream();
+        var ex = Assert.Throws<IOException>(() => new PcapngWriter(a));
+        Assert.Equal("write failed", ex.Message);
+        Assert.True(a.DisposeAttempted);
+
+        var b = new WriteAndDisposeFailingStream();
+        ex = Assert.Throws<IOException>(() => new PcapWriter(b, LinkTypes.Ethernet));
+        Assert.Equal("write failed", ex.Message);
+        Assert.True(b.DisposeAttempted);
+    }
+
     // ------------------------------------------------------------------ Wireshark-made fixtures (editcap/mergecap 4.4.18)
     // Provenance: made by ReviewerBot in its PT1.2 review with Wireshark 4.4.18 editcap/mergecap from this repo's synthetic/scapy
     // fixtures (clone /tmp/rv-pt12). The pcapng files embed "Editcap (Wireshark) 4.4.18" / "Mergecap (Wireshark) 4.4.18" and the
@@ -546,5 +590,113 @@ public partial class FileFormatTests
             Assert.Equal(p.Length > 5 ? p[5] : null, f.Comment);
             Assert.True(f.HasTimestamp);
         }
+    }
+}
+
+public class ReaderAllocationTests
+{
+    private sealed class NonSeekableStream(byte[] data) : Stream
+    {
+        private readonly MemoryStream _inner = new(data);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => _inner.Read(buffer);
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private const int Big = 256 * 1024 * 1024;
+
+    private static byte[] TinyPcapngClaimingBigShb()
+    {
+        var b = new byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(b, 0x0A0D0D0A);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(4), Big);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(8), 0x1A2B3C4D);
+        return b;
+    }
+
+    private static byte[] TinyPcapngClaimingBigBlock()
+    {
+        // Valid SHB (28 bytes) + IDB (20 bytes), then an EPB header claiming 256 MiB with no body.
+        var b = new List<byte>();
+        b.AddRange(Block(0x0A0D0D0A, [0x4D, 0x3C, 0x2B, 0x1A, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
+        b.AddRange(Block(1, [1, 0, 0, 0, 0xFF, 0xFF, 0, 0]));
+        var epb = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(epb, 6);
+        BinaryPrimitives.WriteUInt32LittleEndian(epb.AsSpan(4), Big);
+        b.AddRange(epb);
+        return [.. b];
+    }
+
+    private static byte[] Block(uint type, byte[] body)
+    {
+        var len = 12 + body.Length;
+        var b = new byte[len];
+        BinaryPrimitives.WriteUInt32LittleEndian(b, type);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(4), (uint)len);
+        body.CopyTo(b, 8);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(len - 4), (uint)len);
+        return b;
+    }
+
+    private static byte[] TinyPcapClaimingBigRecord()
+    {
+        var b = new byte[24 + 16];
+        BinaryPrimitives.WriteUInt32LittleEndian(b, 0xA1B2C3D4);
+        BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(4), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(6), 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(16), 65535);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(20), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(24 + 8), Big);
+        BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(24 + 12), Big);
+        return b;
+    }
+
+    public static TheoryData<string, bool> Cases => new()
+    {
+        { "pcapng-shb", true },
+        { "pcapng-shb", false },
+        { "pcapng-epb", true },
+        { "pcapng-epb", false },
+        { "pcap", true },
+        { "pcap", false },
+    };
+
+    // PT1.3 review n7: a tiny truncated file that claims a 256 MiB block must not allocate 256 MiB before reporting Truncated.
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void Readers_TinyFileClaimingHugeBlock_DoesNotAllocateClaimedSize(string kind, bool seekable)
+    {
+        var bytes = kind switch
+        {
+            "pcapng-shb" => TinyPcapngClaimingBigShb(),
+            "pcapng-epb" => TinyPcapngClaimingBigBlock(),
+            _ => TinyPcapClaimingBigRecord(),
+        };
+        var limits = new CaptureReadLimits(MaxBlockBytes: Big);
+        Stream stream = seekable ? new MemoryStream(bytes) : new NonSeekableStream(bytes);
+
+        string? error = null;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        try
+        {
+            error = CaptureFileReader.ReadAll(stream, limits).Error?.Message;
+        }
+        catch (CaptureFileException ex)
+        {
+            error = ex.Message; // an unusable file header throws instead of returning a partial result
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.NotNull(error);
+        Assert.Contains("runcated", error, StringComparison.Ordinal);
+        Assert.True(allocated < 4L * 1024 * 1024, $"{kind} seekable={seekable}: allocated {allocated:N0} bytes");
     }
 }

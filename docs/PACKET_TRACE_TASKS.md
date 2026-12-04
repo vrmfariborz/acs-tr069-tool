@@ -167,7 +167,7 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   `\n` join, PT1.13). Still open: a `tcpdump` ns fixture. Details in `IMPLEMENTATION_NOTES.md`.
 
 ### PT1.3 Frame decoder + protocol tree — M
-- **Description:** `FrameDecoder.Summarize` → `FrameSummary` (PacketDotNet; Ethernet/Null/Loop/Raw/LinuxSll/LinuxSll2; IPv4/IPv6/
+- **Description:** `FrameDecoder.Summarize` → `FrameSummary` (bounded managed parser, not PacketDotNet — see Landed; Ethernet/Null/Loop/Raw/LinuxSll/LinuxSll2; IPv4/IPv6/
   TCP/UDP/ICMP; malformed → `Hints.Malformed`, no throw). `ProtocolTreeBuilder.Build` → `ProtocolNode` tree with byte ranges
   (Ethernet, IP, TCP incl. options, UDP, ICMP, DNS summary, TLS record header + handshake type + ClientHello SNI, HTTP first line +
   complete headers in segment). `InfoFormatter` (Wireshark-like Info, plus `Inform (1 BOOT)` when the segment holds a complete
@@ -188,6 +188,29 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   - Fixtures: the decoder tests can reuse `tests/fixtures/pcap/`. The struct-packed synthetic files (`us-*.pcap`, `ns-*.pcap`,
     `multi-section.pcapng`, `golden-writer.*`) are patterned dummy bytes, not real-world frames. Only the scapy and `ws-*`
     files hold real Ethernet/IP/TCP frames.
+- **Landed (on `feat/packet-trace-pt1.3`, not merged yet):** `FrameDecoder.Summarize(ReadOnlySpan<byte>, LinkKind)` (+ overloads for
+  `RawFrame` and `CaptureFileFrame`) → `Model.FrameSummary` (design §6.1; `StreamId` = −1 and `Direction` = Unknown until PT1.4;
+  hints `Malformed`, `Rst`, `ZeroWindow`, `Fragmented`, `Truncated`). `ProtocolTreeBuilder.Build(frame, link, TcpRelativeBases?)` →
+  root `Frame` node with sibling layer nodes (link layer incl. 802.1Q, IPv4/IPv6 incl. extension headers, TCP incl. options,
+  UDP, ICMP/ICMPv6, DNS summary, TLS record layer + handshake type + ClientHello SNI, "HTTP (segment)" start line + complete
+  headers). `InfoFormatter.Format` (Wireshark-style TCP/UDP/ICMP/DNS/TLS Info; HTTP request `POST /acs`; `, Inform (1 BOOT)`
+  appended when the segment holds the complete HTTP body, Content-Length or chunked, ≤ 64 KiB, parsed by Core's `CwmpParser`).
+  `Model.CapturedFrame` (adds `HasTimestamp`, kept from `CaptureFileFrame` for SPB frames). `tests/AcsTool.Testing/PacketBuilder.cs`.
+  Deviation: decoding is a bounded managed parser, not PacketDotNet — PacketDotNet 1.4.8 throws `NotImplementedException` for
+  DLT_LOOP, throws on some truncated frames, and its `TcpPacket.OptionsCollection` loops forever on a TCP option with length 0.
+  PacketDotNet is used by `PacketBuilder`. Relative sequence numbers: `TcpRelativeBases` + Wireshark's first-segment rule;
+  verified against tshark 4.4.19 on a synthetic TCP session (no Windows fixture exists). Details in `IMPLEMENTATION_NOTES.md`.
+- **Review fixes (ReviewerBot PT1.3 @ `d1ad1f6`, FIXES NEEDED):** M1 chunked-HTTP chunk size overflow (unsigned size, `long`
+  bounds check); m1 control characters sanitised in TLS SNI and CWMP event codes; m2 TCP option list 10 → 40; m3 tests for the
+  CWMP `BodyComplete` gate and the mutation survivors; m4 bogus TCP data offset (< 5) keeps the ports and the TCP node and sets
+  `Malformed`; n1/n2 stale PacketDotNet mentions removed; n7 readers allocate at most the remaining stream length (or grow in
+  64 KiB chunks for non-seekable streams); n8 UDP length > IP payload → `Malformed` (tshark "[BAD UDP LENGTH …]"). TesterBot
+  info: a Raw frame whose version nibble is neither 4 nor 6 is `Malformed`; `LinkKind.Other` stays unflagged (unknown
+  encapsulation).
+- **Deferred from PT1.3 review:** n3 (a request with no Content-Length/Transfer-Encoding is `BodyComplete = true` with an empty
+  body — PT2 reassembly must not trust it as "nothing follows"); n4 (PT1.4's stream tracker needs a cap on the per-flow
+  `TcpRelativeBases` map); n5 (documented: > 2 VLAN tags / > 8 IPv6 extension headers stop without `Malformed`); n6
+  (`Summarize`/`Build`/`Format` each build their own parser and copy the frame — pooled buffers / shared parse later).
 
 ### PT1.4 TCP stream tracker — S/M
 - **Description:** Stream ids (new id on SYN after FIN/RST on the same tuple), client/server roles, per-direction byte counts,

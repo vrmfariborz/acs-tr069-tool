@@ -144,7 +144,7 @@ public sealed class PcapWriter : IDisposable
 
     /// <summary>
     /// Writers reject frames above the snap length (when non-zero) or above <see cref="PcapngBlocks.MaxPacketBytes"/> (262,144):
-    /// Wireshark calls such files corrupt and <see cref="CaptureFileReader"/> rejects them (PT1.2 review m1).
+    /// Wireshark calls such files corrupt (PT1.2 review m1).
     /// </summary>
     internal static void CheckFrameSize(int length, int snapLength)
     {

@@ -251,7 +251,7 @@ The PT0.3 review's pending items m2, m3 and n5 are done here.
 - **Timestamps:** `CaptureTimestamps.ToTicksUtc` uses `Int128` so no resolution or offset overflows; finer-than-100 ns values round half away from zero (same rule as the live `SharpPcapCaptureSession.ToUtcTicks`); results outside the `DateTime` range are clamped.
 - **Errors and budget:** a bad file header (unknown magic, no leading SHB, truncated header, PCAP major ≠ 2) throws `CaptureFileException` with offset 0. Later problems (truncated block/record, length < 12 or not a multiple of 4, trailing length mismatch, block over `CaptureReadLimits.MaxBlockBytes` (16 MiB, checked before allocating), captured length past the block, packet for an undefined interface, option past the block, PCAPNG major ≠ 1, and since the review fixes more than `MaxSections` (1,024) sections, more than `MaxInterfaces` (65,536, file-wide) interfaces, or section/interface metadata over `MaxMetadataBytes` (16 MiB)) throw from `TryReadNext` with the failing block's offset; `ReadAll` turns that into `CaptureFileContent.Error` and keeps every earlier frame. The error is **sticky**: after a `CaptureFileException`, later `TryReadNext` calls throw the same exception again without reading on (m2). `ReadAll` stops before the frame that would exceed `MaxFrames` (200,000) or `MaxBytes` (128 MiB, D8) and sets `StoppedAtLimit`. What `MaxBytes` counts (review M2): each frame's captured data **plus 2 bytes per character of its comment** (`CaptureFileReader.FrameCost`), i.e. the in-memory UTF-16 size, so comment-only frames are not free.
 - **Review fixes (PT1.2 review by ReviewerBot @ ee173e4):**
-  - **M1 comments:** `opt_comment`s of a block are collected in a `List<string>` and joined once with `\n` (was `existing + "\n" + value` per option, quadratic: 400k empty comments took 43 s / 149 GiB). Per block, at most `MaxCommentsPerBlock` = **64** comments and `MaxCommentBytesPerBlock` = **65,536** UTF-8 bytes of comment text are kept; a comment that would exceed either cap is ignored (not an error), and later smaller comments can still be kept. Nothing is allocated for ignored comments. Applies to packet blocks and SHB comments.
+  - **M1 comments:** `opt_comment`s of a block are collected in a `List<string>` and joined once with `\n` (was `existing + "\n" + value` per option, quadratic: 400k empty comments took 43 s / 149 GiB). Per block, at most `MaxCommentsPerBlock` = **64** comments and `MaxCommentBytesPerBlock` = **65,536** UTF-8 bytes of comment text are kept; a comment that would exceed either cap is ignored (not an error). A later smaller comment can still be kept if only the byte cap was hit, but once the 64-comment count cap is reached every later comment is dropped. Nothing is allocated for ignored comments. Applies to packet blocks and SHB comments.
   - **M2 budget:** `MaxBytes` charges comment characters (above). New caps, all corrupt when exceeded (the block that goes over is the error offset, earlier frames kept): `MaxSections` = **1,024** SHBs, `MaxInterfaces` = **65,536** IDBs per file across sections, `MaxMetadataBytes` = **16 MiB** for what is kept about sections and interfaces (64 bytes per record + 2 bytes per character of `shb_userappl`/`shb_os`/`shb_hardware`/SHB comment/`if_name`/`if_description`/`if_filter`). Worst case kept in memory is then bounded by about `MaxBytes` + `MaxMetadataBytes` + one `MaxBlockBytes` block ≈ 160 MiB.
   - **n4 limits validation:** every `CaptureReadLimits` value must be positive (`MaxBlockBytes` at least 28, the smallest SHB); the two comment caps may be 0 (= drop comments). Checked in the constructor and in `with` expressions.
   - **m1 writers:** `PcapWriter.WritePacket` and `PcapngWriter.WritePacket` throw `ArgumentOutOfRangeException` when the frame is larger than the snap length (if non-zero) or larger than 262,144 (`PcapngBlocks.MaxPacketBytes`, Wireshark's maximum). Nothing is written for a rejected frame.
@@ -265,3 +265,63 @@ The PT0.3 review's pending items m2, m3 and n5 are done here.
 - **Wireshark-made fixtures (`ws-*`, added with the review fixes):** `ws-comments.pcapng`, `ws-dsb.pcapng` (has a Decryption Secrets Block), `ws-from-ns.pcapng`, `ws-merged.pcapng` (two IDBs), `ws-nsec.pcap`, `ws-usec.pcap`. Provenance: made by ReviewerBot during its PT1.2 review with **Wireshark 4.4.18 `editcap`/`mergecap`** (Debian trixie packages extracted without root) from this repo's own synthetic/scapy fixtures, in its private clone `/tmp/rv-pt12`. Evidence in the files: the `shb_userappl` "Editcap (Wireshark) 4.4.18" (the three editcap pcapng files) and "Mergecap (Wireshark) 4.4.18" plus "File1: /tmp/rv-pt12/tests/fixtures/pcap/us-le.pcap / File2: …/scapy.pcapng" (merged); the two `ws-*` PCAP files carry no tool string, but have snap length 262,144 (editcap's output) where the scapy sources have 65,535, with identical records and payloads to `scapy-us.pcap` / `scapy-ns.pcap`, matching the review's `editcap -F nsecpcap` / pcap conversions. They were left untracked in the worktree by an earlier stopped run and are committed now. They are derived from synthetic payloads (RFC 5737 addresses), so no third-party capture data. The expected values in `FileFormatHardeningTests.cs` are ReviewerBot's tshark 4.4.18 output. Still missing: a file written by `tcpdump` itself and a capture saved by the Wireshark GUI.
 - **Deviation:** the task lists "one Wireshark-made file from PT0.1 + one `tcpdump` ns file". PT0.1 left no capture files on `spike/pt0-npcap`, and this sandbox has neither Wireshark nor tcpdump (no apt access). The scapy files and the `ws-*` editcap/mergecap files (above) cover third-party producers for now. Add a `tcpdump --time-stamp-precision=nano -w` file on a machine that has it, and run the `capinfos` test there.
 - **Reader output type:** `CaptureFileFrame` (interface id, ticks, original length, exact-size `byte[]`, comment, `HasTimestamp`), not the §6.1 `CapturedFrame`, which needs `FrameSummary` from the decoder (PT1.3). PT1.13 maps one to the other.
+
+## Frame decoder + protocol tree (branch feat/packet-trace-pt1.3, PT1.3)
+
+First commit on the branch: PT1.2 re-review nits r1-n1 (writer doc no longer claims the reader rejects frames over 262,144),
+r1-n2 (`CaptureReadLimits.MaxBlockBytes` now 28 … `MaxBlockBytesLimit` = 256 MiB, checked in the constructor and `with`),
+r1-n4 (comment-cap wording: a later smaller comment can be kept only when the byte cap was hit; after the 64-comment count cap
+every later comment is dropped), r1-n7 (`PcapngWriter` constructor guards the stream `Dispose` like `PcapWriter`).
+
+- **API:** `Decode/FrameDecoder.Summarize` (span + `LinkKind`, `RawFrame`, `CaptureFileFrame`), `Decode/ProtocolTreeBuilder.Build`,
+  `Decode/InfoFormatter.Format`, `Decode/TcpRelativeBases`. Model (`Model/`, design §6.1): `FrameSummary`, `TransportKind`,
+  `TcpFlags`, `StreamDirection`, `FrameHints`, `ProtocolNode`, `CapturedFrame` (with `HasTimestamp`, `FromRawFrame`,
+  `FromFileFrame`). `LinkKind` stays in `Backend/`; no second DLT table (file link types via `LinkTypes.ToLinkKind`).
+- **Parser:** `Decode/FrameParser` (internal) is a bounded managed parser. PacketDotNet 1.4.8 is not used for decoding:
+  `Packet.ParsePacket(LinkLayers.Loop, …)` throws `NotImplementedException`; a DLT_NULL header with a big-endian family throws
+  "Protocol of 0 is not implemented"; truncated frames throw `IndexOutOfRangeException`; and reading
+  `TcpPacket.OptionsCollection` loops forever when a TCP option has length 0 (found by mutation; a hostile capture could hang
+  the ingest thread). `tests/AcsTool.Testing/PacketBuilder.cs` does use PacketDotNet to build IPv4/IPv6 + TCP/UDP and writes the
+  Null/Loop/SLL/SLL2 link headers by hand.
+- **Link layers:** Ethernet (up to 2 VLAN tags 0x8100/0x88A8/0x9100), Null and Loop (4-byte family: 2 = IPv4, 24/28/30 = IPv6;
+  DLT_LOOP is big-endian, DLT_NULL takes whichever byte order reads as an IP family), Raw IP (version nibble), Linux SLL (16),
+  Linux SLL2 (20). `LinkKind.Other` → no layers, not malformed.
+- **IP:** IPv4 IHL ≥ 5 within the frame; total length clips Ethernet padding and flags `Truncated` when larger than captured.
+  Non-first fragments are not dissected at transport level (`Fragmented`). IPv6 walks up to 8 extension headers
+  (Hop-by-Hop, Routing, Destination, Fragment, AH); ESP / No Next Header stop.
+- **Transport:** TCP data offset ≥ 5 within the IP payload; options parsed with length checks (length < 2 → malformed, stop).
+  UDP length checked (≥ 8). ICMP/ICMPv6 type/code/id/seq.
+- **Tree:** the root `Frame` node has the layer nodes as siblings, each covering its header bytes (as Wireshark's top-level
+  protocol nodes); application nodes (DNS / TLS / HTTP (segment) / Data) follow the transport header and cover the payload, so
+  siblings never overlap and children lie inside their parent. Bit-field pairs that share bytes (IPv4 flags + fragment offset,
+  TCP data offset + flags) are one row. Relative/raw sequence numbers: raw is a child of the relative row.
+- **HTTP (segment):** start line + header lines that end within the segment; the node ends after the blank line when the header
+  section is complete. The body is complete when Content-Length bytes are present, or chunked data ends with the 0 chunk and
+  its trailer terminator.
+- **CWMP in Info:** only when the body is complete in the segment and ≤ `InfoFormatter.MaxCwmpBodyBytes` (64 KiB, "small"),
+  starts with `<` (after BOM/whitespace) and Core's `CwmpParser` finds a known CWMP message. Inform → `Inform (e1, e2)`,
+  others → `Kind.ShortName()` (e.g. `GPV`). Result: `POST /acs, Inform (1 BOOT)`. Without CWMP the request Info is
+  `POST /acs` (version dropped, per the task); responses keep `HTTP/1.1 200 OK`.
+- **Relative sequence numbers:** `relative = raw − base (mod 2^32)`. Base for the first segment in a direction: SYN → seq
+  (relative 0), otherwise seq − 1 (relative 1). Ack uses the opposite direction's base. Callers pass `TcpRelativeBases`; PT1.4's
+  stream tracker will compute them. The acceptance mentions a "Windows fixture"; none exists in the repo or on the box, so
+  `InfoFormatterTests.Format_RelativeSequenceNumbers_MatchTshark_OnTcpSession` compares with tshark 4.4.19 output for a
+  synthetic session (handshake across the 32-bit wrap, data, FINs, and a second mid-stream connection).
+- **Malformed:** never throws; `Hints.Malformed` for truncated link/IP/transport headers, bad IHL/version/data offset, bad
+  option lengths; the Info column appends ` [Malformed Packet]`. Tests: 10,000 random frames × all link kinds and 5,000
+  mutated fixture frames × all link kinds, trees checked for nesting/overlap.
+- **Review fixes (ReviewerBot PT1.3 @ `d1ad1f6`):**
+  - M1: chunk sizes are parsed as `uint` (8 hex digits can exceed `int.MaxValue`) and the chunk bounds check uses
+    `(long)pos + size + 2 > body.Length`. Sizes 7FFFFFFC–FFFFFFFF no longer throw from `InfoFormatter`/`ProtocolTreeBuilder`.
+  - m1: TLS SNI uses `HttpSegment.Latin1` and CWMP event codes `HttpSegment.SanitizeText` (control/non-ASCII → '.').
+  - m2: up to 40 TCP options are stored (40 NOPs in the 40-byte option area).
+  - m4: TCP data offset < 5: the fixed 20-byte header is shown as a TCP node with the ports; the Header Length row shows the bogus
+    value ("[bogus, must be at least 20]"); options and payload are not dissected; `Malformed` is set (as tshark).
+  - n7: `ByteSource.ReadBounded` allocates at most the remaining length for seekable streams, otherwise grows from 64 KiB. A
+    24-byte pcapng / 40-byte pcap claiming a 256 MiB block no longer allocates 256 MiB (was ~268 MB allocated, now < 4 MiB).
+  - n8: UDP length > declared IP payload → `Malformed` (tshark "[BAD UDP LENGTH n > IP PAYLOAD LENGTH]"); a snap-truncated capture
+    whose UDP length fits the declared IP payload stays `Truncated`.
+  - TesterBot info: Raw frames whose version nibble is neither 4 nor 6 → `Malformed` (tshark "Raw packet data [Malformed
+    Packet]"); `LinkKind.Other` (unsupported link types) is not flagged.
+  - 64 KiB CWMP limit: one IP packet is at most 65,535 bytes, so a 65,536-byte HTTP body cannot arrive in one frame; the test uses
+    the largest body one frame can carry.
