@@ -156,3 +156,130 @@ hostile-file resource problems in the reader (users open untrusted captures, and
 - tcpdump-made ns file and a capture saved by the Wireshark GUI on Windows (the editcap/mergecap output stands in).
 - Windows-specific file I/O (CI Windows job green only).
 - Performance on large legitimate files (> 100 MB) beyond the hostile cases above.
+
+---
+
+# Re-review 1 @ 2f977fd
+
+- Branch `feat/packet-trace-pt1.2` @ `2f977fd` (one fix commit), diff `ee173e4..2f977fd` (22 files, +1044/-37)
+- Reviewer: ReviewerBot, Fri 2026-12-04 ~05:34–05:45 EST
+- Method: fresh private clone `/tmp/rv-pt12` (detached at 2f977fd; shared checkout untouched, still on spike/pt0-npcap).
+  Release build + full `dotnet test --filter "Category!=Perf"` with XPlat coverage; 20 source mutations; throwaway harness
+  `/tmp/rv-fuzz` (fuzz + sticky checks, hostile files, cap edges, legitimate large files, writer size checks); Wireshark
+  4.4.19 tshark/capinfos/editcap/mergecap re-extracted without root (`/tmp/rv-ws`); scapy 2.8.0.
+
+## Verdict: OK TO MERGE
+
+Both Majors are fixed and measured. m1–m3 and n2/n3/n4/n6/n7 are fixed. What's left is a handful of nits; none blocks.
+
+## CI (verified with gh)
+- Run 47313540571: **success**, head `2f977fd54cd6…` (= branch tip), 2026-12-04 05:11–05:13 EST.
+- linux: Core 348+2s, Proxy 108, Simulator 101, Presentation 63, PacketCapture 208+5s. 0 warnings.
+- windows: Core 348+2s, Proxy 108, Simulator 101, Presentation 63, PacketCapture 209+4s. 0 warnings.
+
+## Local run
+- Release build: 0 warnings, 0 errors.
+- Full suite: 828 passed, 7 skipped, 0 failed. PacketCapture 209 passed, 4 skipped.
+- **FileFormatTests + FileFormatHardeningTests: 108 test cases** (was 73).
+- Capinfos test with real capinfos on PATH: passed.
+- Coverage of `src/AcsTool.PacketCapture/Files/*`: **lines 629/664 (94.7 %), branches 294/323 (91.0 %)** (was 93.9 / 88.4 %).
+  Uncovered in the new code: `PcapWriter.DisposeStreamOnFailedOpen` catch (`PcapWriter.cs:82-85`, Dispose throwing IOException).
+- Mutations: 20 applied; **19 killed, 1 survived**.
+  - m3 survivors from the first review are now **killed**: `opt_endofopt` continue (2 tests), PCAP link-type `& 0xFFFF` (3 cases).
+  - Also killed: comment count cap, comment byte cap, section cap (disabled and off-by-one), interface cap (disabled and
+    off-by-one), metadata cap, metadata string charge, FrameCost comment term, sticky error (pcapng and pcap), writer max-size
+    and snap-length checks, pcapng writer size-check call, pool clear, limits validation.
+  - The 400k-comment test also fails when each comment allocates a big string, so it guards the M1 bound.
+  - **Survived:** `handedOff` guard in `CaptureFileReader.Open` (`CaptureFileReader.cs:54`). Equivalent in practice: once handed
+    off, the reader constructors close the stream themselves on a header failure, so the mutant only double-disposes.
+
+## Hostile-file repros (defaults)
+
+| Case | ee173e4 | 2f977fd |
+|---|---|---|
+| EPB with 400k empty comments (1.5 MiB) | 43 s, 149 GiB allocated | **15 ms, 3.1 MiB allocated**, comment = 64 kept (63 chars) |
+| EPB with 400k 1-byte comments (3 MiB) | 3 s, 19 GiB | 2 ms, 6.1 MiB |
+| EPB with 16 MiB of 60 KB comments | n/a | 15 ms, 31 MiB allocated |
+| SHB with 200k comments | n/a | 6 ms, 1.5 MiB |
+| OPB with 400k empty comments | n/a | 2 ms |
+| 2,000,000 IDBs (38 MiB) | 2M interfaces kept, ~350 MiB | **stops at 65,536 interfaces**, 11.5 MiB allocated |
+| 1,000,000 SHBs (27 MiB) | 1M sections kept | **stops at 1,024 sections** (offset 28,672), 0.2 MiB |
+| 4,000 EPBs × 65,000-byte comment, 0 data (248 MiB) | 1.1 GiB working set, nothing counted | **stops at 1,032 frames**, StoppedAtLimit, charged 128 MiB, peak live heap 177 MiB |
+| ~1 GiB: 16,000 EPBs × 65,000-byte comment (992 MiB) | n/a | same 1,032 frames, peak live heap 177 MiB |
+| 300 IDBs × 3 × 65,535-byte option strings (56 MiB) | n/a | stops at 42 interfaces (metadata 16 MiB) |
+| 1,024 SHBs × 64 KiB comments (64 MiB) | n/a | stops at 127 sections (metadata 16 MiB) |
+| 300k SPBs / pcap zero-length records | n/a | stop at 200,000 frames |
+
+The 177 MiB peak live heap for comment floods is about the 128 MiB budget plus the 200k-frame-list overhead and the
+3 copies per block (deferred n1). It's bounded and doesn't grow with file size.
+
+## Cap edges
+- Sections: 1,024 → OK; 1,025 → corrupt at offset 28,672 (the 1,025th SHB).
+- Interfaces: 65,536 → OK; 65,537 → corrupt at 1,310,748. Across sections: 2 × 32,768 → OK; +1 → corrupt at 1,310,776. The
+  interface cap is file-wide.
+- Metadata: 4 records × 64 = 256 with MaxMetadataBytes 256 → OK; 5 → corrupt at the 5th record. With a 1,000-char if_name:
+  4,192 → OK; limit 4,191 → corrupt.
+- Comments per block: 64 → 64 kept; 65 → 64 kept (the 65th ignored, no error). Bytes: 32,768 + 32,768 → both kept (65,537 chars
+  with the newline); 32,768 + 32,769 + "c" → the middle one ignored, "c" kept.
+- MaxBytes with comments: one frame (10 data + 100-char comment = 210): 210 → kept, 209 → stopped. Two frames: 420 → 2, 419 → 1.
+- Sticky: the original m2 repro (block length 0x7FFFFFF0) now rethrows the same exception on every later call, with Position
+  unchanged. In the fuzz run no sticky violations were seen either.
+- Limits validation: MaxBlockBytes 27 rejected, 28 accepted; comment caps 0 accepted; `with { MaxFrames = 0 }` rejected.
+
+## Fuzz
+- Truncation at every offset of all 16 fixtures (plain + non-seekable trickle): 6,442 cases.
+- Random mutations: 300,000 (every 10th via trickle; sticky check on every 5th and every truncation).
+- **306,442 cases: 0 non-CaptureFileException exceptions, 0 cases > 1 s, 0 allocations > 64 MiB, 0 bad offsets, 0 prefix
+  violations, 0 sticky violations.**
+
+## Legitimate files
+- 128 MiB pcapng written by PcapngWriter (158,127 frames of 800 B, AcsTool comment on every 5th) → all 158,127 read, no stop,
+  no error, 473 ms.
+- 128 MiB classic pcap → all 164,483 frames read.
+- All 16 fixtures, including the six `ws-*`, read by tshark without errors, and the reader matches tshark's values.
+- **ws-* provenance:** regenerated with editcap/mergecap. The pcap files are byte-identical. The four pcapng files differ in
+  exactly one byte: the tool version string, 4.4.18 (committed) vs 4.4.19 (today's Debian package). The provenance is confirmed.
+- `make_fixtures.py --scapy` regenerates the other 10 fixtures byte-identical.
+
+## Status of previous findings
+| ID | Status | Evidence |
+|---|---|---|
+| M1 quadratic comment join | **Fixed** | List + one `string.Join` (`PcapngReader.cs:399-414`); 400k comments 15 ms / 3.1 MiB (claim: < 5 s, < 32 MiB) |
+| M2 budget ignores comments/metadata | **Fixed** | `FrameCost` = data + 2 × comment chars (`CaptureFileReader.cs:78-85, 99-103`); section/interface/metadata caps (`PcapngReader.cs:175-178, 232-235, 374-382`) |
+| m1 writer frame size | **Fixed** | `PcapWriter.CheckFrameSize` (`PcapWriter.cs:149-160`), called by both writers. Verified: snap 10 / 100 B rejected; 262,144 B accepted; 262,145 B rejected even with snap 300,000 |
+| m2 sticky errors | **Fixed** | Both readers wrap `TryReadNext` and rethrow the stored error |
+| m3 surviving mutants | **Fixed** | Both killed (see above) |
+| n2 pool not cleared | **Fixed** | `Return(_array, clearArray: true)` (`PcapngWriter.cs:258`), tested |
+| n3 stream leak on open failure | **Fixed** | `CaptureFileReader.cs:31-58`, writer constructors |
+| n4 limits not validated | **Fixed** | `CaptureReadLimits` init accessors (`CaptureFileModel.cs:82-109`) |
+| n5 writer default snap 262,144 | **Documented** (as agreed) | Constructor xmldoc; IMPLEMENTATION_NOTES n5 |
+| n6 capinfos WaitForExit | **Fixed** | Async pipe reads + timeout + kill (`FileFormatTests.cs`) |
+| n7 make_fixtures "Fixture*" | **Fixed** | Wording changed |
+| n1 extra copies, n8 comment list | Deferred | Documented in IMPLEMENTATION_NOTES |
+
+## New findings (all Nits)
+- **r1-n1** `PcapWriter.cs:147`: the xmldoc says `CaptureFileReader` rejects frames over 262,144. It doesn't: the reader only
+  rejects records over `MaxBlockBytes` (16 MiB). I checked a pcap record with incl_len 300,000, which reads fine. Fix: say
+  "Wireshark calls such files corrupt".
+- **r1-n2** `CaptureFileModel.cs:86`: `MaxBlockBytes` has no upper bound. `int.MaxValue` is accepted, which switches off the
+  pre-allocation cap that stops a 4 GiB length claim. Only a caller can set it. Fix: cap it at e.g. 256 MiB, or document it.
+- **r1-n3** Writers check `data.Length` only, not `originalLength`. A frame with originalLength = int.MaxValue and 10 bytes of
+  data is written. That's legal (a snapped packet) but unusual. Informational only.
+- **r1-n4** IMPLEMENTATION_NOTES M1 and the `CommentCollector` xmldoc say "later smaller comments can still be kept". That's
+  true only for the byte cap. Once the 64-comment count cap is reached, every later comment is dropped. Fix: qualify the sentence.
+- **r1-n5** The count cap also drops *empty* comments, so 400k empty comments become 63 newlines. Harmless.
+- **r1-n6** IMPLEMENTATION_NOTES provenance: "left untracked in the worktree by an earlier stopped run" can't be checked from
+  here. The 4.4.18 version string supports the claim.
+- **r1-n7** `PcapngWriter` constructor disposes the stream in its catch without guarding against Dispose throwing;
+  `PcapWriter.DisposeStreamOnFailedOpen` does guard. Cosmetic inconsistency.
+
+## Docs vs code
+IMPLEMENTATION_NOTES "Errors and budget" and "Review fixes", the design §7 offline-budget sentence, and the TASKS "Review
+fixes" and PT2 SPB note match the code and the defaults (64 / 65,536 / 1,024 / 65,536 / 16 MiB). The copied review
+`docs/reviews/REVIEW_feat-packet-trace-PT1.2.md` is identical to my notes. Exceptions: r1-n1 and r1-n4.
+
+## Not verified
+- A tcpdump-made ns file and a capture saved by the Wireshark GUI.
+- Windows-specific behaviour beyond the green CI Windows job.
+- Reader snap-length enforcement on read: the reader doesn't trim records to the file's snaplen. That's pre-existing and not a
+  regression.
