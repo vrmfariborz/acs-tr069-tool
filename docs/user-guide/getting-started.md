@@ -58,6 +58,8 @@ This runs `dotnet publish src/AcsTool.App/AcsTool.App.csproj -c Release -r win-x
 
 The output folder is portable: you can copy it to another Windows x64 PC that has no .NET installed.
 
+A downloadable Windows installer on GitHub Releases is planned ([`docs/INSTALLER_TASKS.md`](../INSTALLER_TASKS.md)); INS-T11 will replace these publish-a-folder steps for end users. The `publish.ps1` path remains for developers.
+
 ## 5. Run it
 
 ```powershell
