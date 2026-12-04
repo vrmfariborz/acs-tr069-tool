@@ -114,6 +114,15 @@ public static class InfoFormatter
     private static string TcpInfo(FrameParser p, ReadOnlySpan<byte> s, TcpRelativeBases? relative)
     {
         var t = p.Transport;
+        if (t.TruncatedHeader)
+        {
+            // Truncated TCP header (PT1.3 re-review r1-n11): ports only, plus flags/seq/window once those bytes are present
+            // (tshark shows them from 16 bytes). The "[Malformed Packet]" marker is appended by the caller.
+            var ports = $"{t.SrcPort.ToString(Inv)} → {t.DstPort.ToString(Inv)}";
+            return t.HeaderLength >= 16
+                ? $"{ports} [{ProtocolNames.TcpFlagsText(t.Flags)}] Seq={t.Seq.ToString(Inv)} Win={t.Window.ToString(Inv)}"
+                : ports;
+        }
         var seq = relative is { } b ? b.RelativeSequence(t.Seq) : t.Seq;
         var sb = new System.Text.StringBuilder();
         sb.Append(t.SrcPort.ToString(Inv)).Append(" → ").Append(t.DstPort.ToString(Inv))

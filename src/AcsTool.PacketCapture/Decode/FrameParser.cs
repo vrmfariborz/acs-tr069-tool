@@ -77,6 +77,8 @@ internal struct TransportInfo
     public int TcpOptionCount;
     /// <summary>TCP data offset field &lt; 5: <see cref="HeaderLength"/> is the fixed 20-byte header shown, <see cref="DeclaredHeaderLength"/> the bogus value.</summary>
     public bool BogusDataOffset;
+    /// <summary>Fewer than 20 TCP header bytes captured: only fields fully present are filled.</summary>
+    public bool TruncatedHeader;
     public int DeclaredHeaderLength;
     public byte IcmpType;
     public byte IcmpCode;
@@ -311,9 +313,11 @@ internal sealed class FrameParser
         }
         else if (Link == LinkKind.Raw)
         {
-            // DLT_RAW carries IP only; tshark marks a Raw frame whose version nibble is neither 4 nor 6 as malformed
-            // ("Raw packet data [Malformed Packet]"). LinkKind.Other (unsupported link types) is left unflagged: the
-            // encapsulation is unknown, so the bytes cannot be judged malformed.
+            // DLT_RAW carries IP only. Flagging a Raw frame whose version nibble is neither 4 nor 6 as Malformed is our own
+            // choice (PT1.3 re-review r1-n10): tshark 4.4.19 shows such frames as "Raw packet data" without a malformed
+            // marker; only a 1-byte Raw frame is "[Malformed Packet]" there, because it is truncated.
+            // LinkKind.Other (unsupported link types) is left unflagged: the encapsulation is unknown, so the bytes cannot
+            // be judged malformed.
             Malformed();
         }
     }
@@ -603,11 +607,22 @@ internal sealed class FrameParser
             Malformed();
             if (avail >= 4)
             {
+                // Truncated TCP header (4-19 bytes): keep the ports and a TCP node over the bytes present, plus Malformed
+                // (PT1.3 re-review r1-n11, as tshark). Fields beyond the captured bytes stay 0 and are not shown.
                 Transport = new TransportInfo
                 {
-                    Kind = TransportKind.Other,
+                    Kind = TransportKind.Tcp,
+                    Offset = offset,
+                    HeaderLength = avail,
+                    PayloadOffset = offset + avail,
+                    PayloadLength = 0,
+                    TruncatedHeader = true,
                     SrcPort = BinaryPrimitives.ReadUInt16BigEndian(s[offset..]),
                     DstPort = BinaryPrimitives.ReadUInt16BigEndian(s[(offset + 2)..]),
+                    Seq = avail >= 8 ? BinaryPrimitives.ReadUInt32BigEndian(s[(offset + 4)..]) : 0,
+                    Ack = avail >= 12 ? BinaryPrimitives.ReadUInt32BigEndian(s[(offset + 8)..]) : 0,
+                    Flags = avail >= 14 ? (TcpFlags)(((s[offset + 12] & 0x01) << 8) | s[offset + 13]) : TcpFlags.None,
+                    Window = avail >= 16 ? BinaryPrimitives.ReadUInt16BigEndian(s[(offset + 14)..]) : (ushort)0,
                 };
             }
             return;

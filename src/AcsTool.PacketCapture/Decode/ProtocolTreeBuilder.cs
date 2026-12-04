@@ -158,6 +158,34 @@ public static class ProtocolTreeBuilder
             ProtocolNode.Leaf($"Source Port: {t.SrcPort.ToString(Inv)}", o, 2),
             ProtocolNode.Leaf($"Destination Port: {t.DstPort.ToString(Inv)}", o + 2, 2),
         };
+        var avail = Math.Min(t.HeaderLength, s.Length - o);
+        if (t.TruncatedHeader)
+        {
+            // Truncated TCP header: only rows whose bytes are fully present (PT1.3 re-review r1-n11).
+            if (avail >= 8)
+            {
+                kids.Add(ProtocolNode.Leaf($"Sequence Number: {t.Seq.ToString(Inv)}", o + 4, 4));
+            }
+            if (avail >= 12)
+            {
+                kids.Add(ProtocolNode.Leaf($"Acknowledgment Number: {t.Ack.ToString(Inv)}", o + 8, 4));
+            }
+            if (avail >= 14)
+            {
+                kids.Add(ProtocolNode.Leaf($"Flags: 0x{((ushort)t.Flags).ToString("x3", Inv)} ({ProtocolNames.TcpFlagsText(t.Flags)})", o + 12, 2));
+            }
+            if (avail >= 16)
+            {
+                kids.Add(ProtocolNode.Leaf($"Window: {t.Window.ToString(Inv)}", o + 14, 2));
+            }
+            if (avail >= 18)
+            {
+                kids.Add(ProtocolNode.Leaf($"Checksum: 0x{BinaryPrimitives.ReadUInt16BigEndian(s[(o + 16)..]).ToString("x4", Inv)}", o + 16, 2));
+            }
+            return new ProtocolNode(
+                $"Transmission Control Protocol, Src Port: {t.SrcPort.ToString(Inv)}, Dst Port: {t.DstPort.ToString(Inv)} [truncated header]",
+                o, avail, kids);
+        }
         if (relative is { } b)
         {
             kids.Add(new ProtocolNode($"Sequence Number: {b.RelativeSequence(t.Seq).ToString(Inv)}    (relative sequence number)", o + 4, 4,

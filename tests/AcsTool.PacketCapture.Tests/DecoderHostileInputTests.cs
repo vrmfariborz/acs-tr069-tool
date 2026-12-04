@@ -176,4 +176,19 @@ public class DecoderHostileInputTests
             }
         }
     }
+
+    // PT1.3 re-review r1-n9: chunk data runs to the end of the segment without its trailing CRLF. Must be "POST /acs", no throw
+    // (kills the mutant that drops the "+2" in the chunk bounds check, HttpSegment.cs).
+    [Theory]
+    [InlineData("2\r\nXY")]
+    [InlineData("2\r\nXY\r")]
+    public void ChunkedHttp_ChunkDataEndsAtSegmentEnd_IsHttpOnly(string chunked)
+    {
+        var http = "POST /acs HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + chunked;
+        var frame = new PacketBuilder().WithTcp("PSH,ACK").WithPayload(http).Build();
+
+        Assert.Equal("POST /acs", InfoFormatter.Format(frame, LinkKind.Ethernet));
+        var tree = ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet);
+        ProtocolTreeTests.AssertNesting(tree, frame.Length);
+    }
 }

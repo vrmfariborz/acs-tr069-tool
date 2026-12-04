@@ -205,8 +205,9 @@ If time is short, **PT1.13 and the PCAP/PCAPNG reader half of PT1.2 may move to 
   CWMP `BodyComplete` gate and the mutation survivors; m4 bogus TCP data offset (< 5) keeps the ports and the TCP node and sets
   `Malformed`; n1/n2 stale PacketDotNet mentions removed; n7 readers allocate at most the remaining stream length (or grow in
   64 KiB chunks for non-seekable streams); n8 UDP length > IP payload → `Malformed` (tshark "[BAD UDP LENGTH …]"). TesterBot
-  info: a Raw frame whose version nibble is neither 4 nor 6 is `Malformed`; `LinkKind.Other` stays unflagged (unknown
-  encapsulation).
+  info: a Raw frame whose version nibble is neither 4 nor 6 is `Malformed` — our own choice, not tshark's (r1-n10: tshark
+  4.4.19 shows "Raw packet data"; only a 1-byte Raw frame is malformed there, because it is truncated); `LinkKind.Other`
+  stays unflagged (unknown encapsulation).
 - **Deferred from PT1.3 review:** n3 (a request with no Content-Length/Transfer-Encoding is `BodyComplete = true` with an empty
   body — PT2 reassembly must not trust it as "nothing follows"); n4 (PT1.4's stream tracker needs a cap on the per-flow
   `TcpRelativeBases` map); n5 (documented: > 2 VLAN tags / > 8 IPv6 extension headers stop without `Malformed`); n6

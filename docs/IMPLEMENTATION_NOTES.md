@@ -321,7 +321,22 @@ every later comment is dropped), r1-n7 (`PcapngWriter` constructor guards the st
     24-byte pcapng / 40-byte pcap claiming a 256 MiB block no longer allocates 256 MiB (was ~268 MB allocated, now < 4 MiB).
   - n8: UDP length > declared IP payload → `Malformed` (tshark "[BAD UDP LENGTH n > IP PAYLOAD LENGTH]"); a snap-truncated capture
     whose UDP length fits the declared IP payload stays `Truncated`.
-  - TesterBot info: Raw frames whose version nibble is neither 4 nor 6 → `Malformed` (tshark "Raw packet data [Malformed
-    Packet]"); `LinkKind.Other` (unsupported link types) is not flagged.
+  - TesterBot info: Raw frames whose version nibble is neither 4 nor 6 → `Malformed`. This is our own choice, not tshark's
+    (r1-n10): tshark 4.4.19 shows such frames as "Raw packet data" without a malformed marker; only a 1-byte Raw frame is
+    "[Malformed Packet]" there, because it is truncated. `LinkKind.Other` (unsupported link types) is not flagged.
   - 64 KiB CWMP limit: one IP packet is at most 65,535 bytes, so a 65,536-byte HTTP body cannot arrive in one frame; the test uses
     the largest body one frame can carry.
+- **PT1.3 re-review 1 nits (branch feat/packet-trace-pt1.4, first commit):**
+  - r1-n9: tests `ChunkedHttp_ChunkDataEndsAtSegmentEnd_IsHttpOnly` (`2\r\nXY` and `2\r\nXY\r`) — both give `POST /acs`; they
+    kill the mutant that drops the `+2` in the chunk bounds check.
+  - r1-n10: the Raw bad-version `Malformed` flag is documented as our own choice (see above).
+  - r1-n11: a truncated TCP header of 4-19 bytes now sets `TransportKind.Tcp` with the ports (`TransportInfo.TruncatedHeader`);
+    the TCP node covers the bytes present and only shows rows whose bytes are fully present; Info is `src → dst` (plus
+    `[flags] Seq= Win=` from 16 bytes, as tshark) and ends with ` [Malformed Packet]`. Under 4 bytes there is still no TCP node.
+- **m3 mutation equivalence (PT1.3 re-review 1):**
+  - The `len < 2` mutant (TCP option length) is **not** equivalent: `len < 1` lets option length 1 through without `Malformed`.
+    `DecoderReviewFixTests.TcpOptionLengthOne_IsMalformed` kills it.
+  - "Ignore BodyComplete" **is equivalent**: `HttpSegment` stores `Body` only together with `BodyComplete = true`, so the next
+    condition `http.Body is not { Length: > 0 }` already rejects every incomplete body.
+  - The exact 64 KiB CWMP edge cannot be reached in one frame: the largest HTTP body one frame can carry is 65,473 bytes
+    (Null/IPv6; Raw/Null over IPv4: 65,453), below 65,536.

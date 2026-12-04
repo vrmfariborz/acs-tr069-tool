@@ -334,4 +334,47 @@ public class FrameDecoderTests
 
         Assert.Equal(FrameHints.Truncated, summary.Hints & (FrameHints.Malformed | FrameHints.Truncated));
     }
+
+    // PT1.3 re-review r1-n11: a truncated TCP header of 4-19 bytes. tshark 4.4.19 shows "40000 → 7547[Malformed Packet]" and a
+    // TCP node (from 16 bytes it also shows "[SYN] Seq=0 Win=8192").
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    [InlineData(12)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(19)]
+    public void Summarize_TruncatedTcpHeader_KeepsPortsAndTcpNode(int tcpBytes)
+    {
+        var full = new PacketBuilder().WithTcp("SYN").Build();
+        var frame = full[..(34 + tcpBytes)];
+
+        var summary = FrameDecoder.Summarize(frame, LinkKind.Ethernet);
+
+        Assert.Equal(TransportKind.Tcp, summary.Transport);
+        Assert.Equal(40000, summary.SrcPort);
+        Assert.Equal(7547, summary.DstPort);
+        Assert.True(summary.Hints.HasFlag(FrameHints.Malformed));
+        var info = InfoFormatter.Format(frame, LinkKind.Ethernet);
+        Assert.StartsWith("40000 → 7547", info, StringComparison.Ordinal);
+        Assert.EndsWith("[Malformed Packet]", info, StringComparison.Ordinal);
+        var tree = ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet);
+        ProtocolTreeTests.AssertNesting(tree, frame.Length);
+        var tcp = ProtocolTreeTests.Flatten(tree).Single(n => n.Text.StartsWith("Transmission Control Protocol", StringComparison.Ordinal));
+        Assert.Equal(34, tcp.Offset);
+        Assert.Equal(tcpBytes, tcp.Length);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void Summarize_TcpHeaderUnderFourBytes_HasNoTcpNode(int tcpBytes)
+    {
+        var full = new PacketBuilder().WithTcp("SYN").Build();
+        var frame = full[..(34 + tcpBytes)];
+
+        Assert.NotEqual(TransportKind.Tcp, FrameDecoder.Summarize(frame, LinkKind.Ethernet).Transport);
+        var tree = ProtocolTreeBuilder.Build(frame, LinkKind.Ethernet);
+        Assert.DoesNotContain(ProtocolTreeTests.Flatten(tree), n => n.Text.StartsWith("Transmission Control Protocol", StringComparison.Ordinal));
+    }
 }
